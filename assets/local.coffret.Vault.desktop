@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Coffret
+GenericName=Password Manager
+Comment=Manage a Bitwarden or Vaultwarden vault in the terminal
+Exec=env -u TMUX -u TMUX_PANE -u TERM_PROGRAM kitty --app-id local.coffret.Vault --title Coffret --session none -- coffret
+Icon=local.coffret.Vault
+Terminal=false
+StartupWMClass=local.coffret.Vault
+Categories=Utility;Security;
+Keywords=Bitwarden;Vaultwarden;Password;Vault;
+StartupNotify=false
+DBusActivatable=false

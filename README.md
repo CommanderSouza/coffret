@@ -1,0 +1,76 @@
+# Coffret
+
+Coffret is a terminal manager for a Bitwarden or Vaultwarden vault, in the Noctalia app family. It drives the official `bw` command line tool, so it can add, edit, move, favorite and delete every kind of item (logins, secure notes, cards, identities), manage folders and the trash, show one-time codes with a countdown, and generate passwords. *Coffret* is French for a small chest for valuables. The browser extension stays your autofill; Coffret is for managing.
+
+![Coffret](docs/screenshot.png)
+
+## Using it
+
+Run `coffret` (or open it from the launcher). If `bw` is not logged in, Coffret says so: run `bw config server <url>` and `bw login` once in a terminal. Then type the master password at Coffret's own prompt. The session key lives only in memory and is dropped on quit and after 10 idle minutes (set `COFFRET_IDLE_MINUTES` or `idle_minutes = N` in `~/.config/coffret/config.toml`). Coffret never runs `bw lock`, so other tools that share the same `bw` data stay unlocked.
+
+The window has a sidebar (All items, Favorites, the item types, your folders, No folder, Trash), the item list and the details. On a narrow terminal one panel fills the view and Tab, the arrows and Esc move between them.
+
+| Key | Action |
+|---|---|
+| Up, Down, PgUp, PgDn, Home, End | move in the focused panel |
+| Tab, Left, Right | switch panel |
+| Enter | go deeper; in the details, copy the selected field |
+| `/` | filter by name, username, URL and notes (Esc clears) |
+| `u` `p` `t` `l` | copy username, password, one-time code, first URL |
+| `r` | reveal or hide a hidden field |
+| `a` / `e` | add an item (type chooser) / edit the selected item |
+| `d` | delete: moves to the trash after a confirmation |
+| `f` | toggle favorite |
+| `m` | move the item to a folder |
+| `N` `E` `X` | new folder, rename or delete the selected folder |
+| `R` / `D` | in the Trash: restore / delete forever (type `delete` to confirm) |
+| `g` | generator: password or passphrase, copy |
+| `s` | sync with the server |
+| `L` | lock now |
+| `?` or F1 | help |
+| `q` | quit |
+
+In a form: Tab or the arrows move, Ctrl+S saves, Esc cancels (it asks if you changed something), Ctrl+G fills a password field with a generated one, Ctrl+N adds a URL, Ctrl+F a custom field, Ctrl+D removes the URL or field under the cursor, Ctrl+R reveals a hidden value. Fields Coffret does not show are kept as they are when you save.
+
+The mouse works everywhere: a click selects a row or presses a button (including the key bar at the bottom and the copy and reveal buttons beside each field), and the wheel scrolls the panel under the pointer.
+
+Copying uses `wl-copy --sensitive`. After 30 seconds the clipboard is cleared, but only if it still holds the value Coffret copied.
+
+## Requirements
+
+- [`bitwarden-cli`](https://bitwarden.com/help/cli/) (`bw`), logged in to your server
+- `wl-clipboard` (Wayland)
+- a terminal with Unicode glyphs; the launcher entry uses kitty
+
+## Build
+
+```sh
+cargo build --release --locked
+cargo test
+COFFRET_BW=tests/fake-bw cargo run   # try it on fake demo data, master password "demo"
+```
+
+`COFFRET_BW` sets the `bw` to run. `tests/fake-bw` is a fake `bw` with a scratch vault under `$TMPDIR/coffret-fake-bw`; the tests and demos never touch a real vault.
+
+## Arch package
+
+```sh
+tar -czf packaging/arch/coffret-0.1.0.tar.gz \
+  --transform='s,^,coffret-0.1.0/,' --exclude=target \
+  Cargo.toml Cargo.lock src assets LICENSE README.md
+PKGDEST="$PWD/dist" makepkg -D packaging/arch -Cf
+sudo pacman -U dist/coffret-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+## License
+
+Coffret is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+
+## Credits
+
+Thanks to these open source projects:
+
+- [ratatui](https://github.com/ratatui/ratatui) (MIT): the terminal UI library.
+- [crossterm](https://github.com/crossterm-rs/crossterm) (MIT): terminal input and output.
+- [Bitwarden CLI](https://github.com/bitwarden/clients) (GPL-3.0): the backend that talks to the vault.
+- [Rossignol](https://git.disroot.org/souzaricardo/rossignol) (GPL-3.0-or-later, from Yututui under MIT): the look and the interaction patterns.

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" shape-rendering="crispEdges">
+  <title>Coffret pixel chest with a lock</title>
+  <path fill="#211c42" d="M4 3h16v1h2v2h1v15h-1v1H2v-1H1V6h1V4h2z"/>
+  <path fill="#4d458a" d="M4 4h16v1h2v15H2V5h2z"/>
+  <path fill="#5d54a1" d="M3 5h18v1h1v4H2V6h1z"/>
+  <path fill="#8e84e5" d="M4 4h16v1H4zM3 5h1v1H3zM20 5h1v1h-1zM2 6h1v4H2z"/>
+  <path fill="#29234a" d="M2 10h20v1H2zM2 19h20v1H2zM3 11h1v8H3z"/>
+  <path fill="#ffc66b" d="M5 4h2v16H5zM17 4h2v16h-2z"/>
+  <path fill="#fff3b0" d="M5 4h1v16H5zM17 4h1v16h-1z"/>
+  <path fill="#211c42" d="M9 8h6v1h1v3h-1v1H9v-1H8V9h1z"/>
+  <path fill="#ffc66b" d="M10 7h4v1h1v1h-1V8h-4v1H9V8h1z"/>
+  <path fill="#ffc66b" d="M9 9h6v6H9z"/>
+  <path fill="#fff3b0" d="M9 9h6v1H9zM9 9h1v6H9z"/>
+  <path fill="#211c42" d="M9 15h6v1H9z"/>
+  <path fill="#29234a" d="M11 11h2v2h-2zM12 13h1v2h-1z"/>
+  <path fill="#fff3b0" d="M21 1h1v1h1v1h-1v1h-1V3h-1V2h1z"/>
+</svg>

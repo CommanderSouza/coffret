@@ -1,0 +1,40 @@
+pkgname=coffret
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A Noctalia terminal manager for a Bitwarden or Vaultwarden vault'
+arch=('x86_64')
+license=('GPL-3.0-or-later')
+depends=('bitwarden-cli' 'glibc' 'hicolor-icon-theme' 'kitty' 'libgcc' 'wl-clipboard')
+makedepends=('rust')
+checkdepends=('desktop-file-utils')
+
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+_app_id=local.coffret.Vault
+
+prepare() {
+  cd "${pkgname}-${pkgver}"
+  local host
+  host=$(rustc --print host-tuple)
+  cargo fetch --locked --target "$host"
+}
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  cargo build --frozen --release --bin "$pkgname"
+}
+
+check() {
+  cd "${pkgname}-${pkgver}"
+  "target/release/$pkgname" --version | grep -Fx "$pkgname $pkgver"
+  "target/release/$pkgname" --help >/dev/null
+  desktop-file-validate "assets/$_app_id.desktop"
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+  install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "assets/$_app_id.desktop" "$pkgdir/usr/share/applications/$_app_id.desktop"
+  install -Dm644 "assets/$_app_id.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_app_id.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
