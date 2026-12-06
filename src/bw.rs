@@ -5,7 +5,7 @@
 
 use base64::Engine;
 use serde_json::Value;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -91,10 +91,26 @@ impl Bw {
         session: Option<&str>,
         env: &[(&str, &str)],
     ) -> Result<String, String> {
+        self.exec(args, session, env, None)
+    }
+
+    /// Like `run`, but feeds `input` on stdin. Item and folder JSON go this way: on the command
+    /// line it would be readable by any process through `/proc/<pid>/cmdline`.
+    fn run_with_input(&self, args: &[&str], session: &str, input: String) -> Result<String, String> {
+        self.exec(args, Some(session), &[], Some(input))
+    }
+
+    fn exec(
+        &self,
+        args: &[&str],
+        session: Option<&str>,
+        env: &[(&str, &str)],
+        input: Option<String>,
+    ) -> Result<String, String> {
         let mut cmd = Command::new(&self.path);
         cmd.args(args)
             .arg("--nointeraction")
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("BW_QUIET", "true")
@@ -108,6 +124,12 @@ impl Bw {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("cannot run `{}`: {e}", self.path))?;
+        if let Some(data) = input {
+            let mut si = child.stdin.take().expect("piped");
+            std::thread::spawn(move || {
+                let _ = si.write_all(data.as_bytes());
+            });
+        }
         let mut so = child.stdout.take().expect("piped");
         let mut se = child.stderr.take().expect("piped");
         let t_out = std::thread::spawn(move || {
@@ -186,12 +208,12 @@ impl Bw {
     }
 
     pub fn create_item(&self, session: &str, item: &Value) -> Result<(), String> {
-        self.run(&["create", "item", &b64(item)], Some(session), &[])
+        self.run_with_input(&["create", "item"], session, b64(item))
             .map(|_| ())
     }
 
     pub fn edit_item(&self, session: &str, id: &str, item: &Value) -> Result<(), String> {
-        self.run(&["edit", "item", id, &b64(item)], Some(session), &[])
+        self.run_with_input(&["edit", "item", id], session, b64(item))
             .map(|_| ())
     }
 
@@ -210,13 +232,13 @@ impl Bw {
 
     pub fn create_folder(&self, session: &str, name: &str) -> Result<(), String> {
         let j = serde_json::json!({ "name": name });
-        self.run(&["create", "folder", &b64(&j)], Some(session), &[])
+        self.run_with_input(&["create", "folder"], session, b64(&j))
             .map(|_| ())
     }
 
     pub fn rename_folder(&self, session: &str, id: &str, name: &str) -> Result<(), String> {
         let j = serde_json::json!({ "name": name });
-        self.run(&["edit", "folder", id, &b64(&j)], Some(session), &[])
+        self.run_with_input(&["edit", "folder", id], session, b64(&j))
             .map(|_| ())
     }
 

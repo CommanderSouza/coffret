@@ -158,7 +158,8 @@ def main():
         print("123456"); return
     if cmd == "create" and pos[1] in ("item", "folder"):
         try:
-            obj = json.loads(base64.b64decode(pos[2]))
+            if len(pos) > 2: die("Error: fake bw wants the JSON on stdin, not argv.")
+            obj = json.loads(base64.b64decode(sys.stdin.read()))
         except Exception:
             die("Error: invalid input (bad base64 or JSON).")
         obj["id"] = str(uuid.uuid4())
@@ -170,7 +171,8 @@ def main():
         save(v); out(obj); return
     if cmd == "edit" and pos[1] in ("item", "folder"):
         try:
-            obj = json.loads(base64.b64decode(pos[3]))
+            if len(pos) > 3: die("Error: fake bw wants the JSON on stdin, not argv.")
+            obj = json.loads(base64.b64decode(sys.stdin.read()))
         except Exception:
             die("Error: invalid input (bad base64 or JSON).")
         coll = v["items" if pos[1] == "item" else "folders"]
