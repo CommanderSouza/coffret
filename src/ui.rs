@@ -46,7 +46,21 @@ pub fn block(title: &str, focused: bool) -> Block<'static> {
 
 /// The bottom line: clickable keys. Registers a hit rectangle per item.
 pub fn key_bar(app: &mut App, f: &mut Frame, area: Rect, items: &[(&str, &str, KeyCode, KeyModifiers)]) {
-    let total: usize = items.iter().map(|(k, a, ..)| k.chars().count() + a.chars().count() + 4).sum();
+    const ESSENTIAL: [&str; 11] = ["?", "q", "Esc", "Enter", "^S", "a", "e", "d", "y", "n", "R"];
+    let mut items: Vec<_> = items.to_vec();
+    let width = |v: &Vec<(&str, &str, KeyCode, KeyModifiers)>| -> usize {
+        v.iter().map(|(k, a, ..)| k.chars().count() + a.chars().count() + 4).sum()
+    };
+    while width(&items) > area.width as usize {
+        match items.iter().rposition(|i| !ESSENTIAL.contains(&i.0)) {
+            Some(p) => {
+                items.remove(p);
+            }
+            None => break,
+        }
+    }
+    let total = width(&items);
+    let items = &items[..];
     let mut x = area.x + (area.width.saturating_sub(total as u16)) / 2;
     let mut spans = vec![];
     for (key, action, code, mods) in items {
@@ -104,18 +118,36 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             ("r", "check again", KeyCode::Char('r'), KeyModifiers::NONE),
             ("q", "quit", KeyCode::Char('q'), KeyModifiers::NONE),
         ],
-        Screen::Main => vec![
-            ("↑↓", "move", KeyCode::Down, KeyModifiers::NONE),
-            ("Tab", "panel", KeyCode::Tab, KeyModifiers::NONE),
-            ("/", "filter", KeyCode::Char('/'), KeyModifiers::NONE),
-            ("u", "user", KeyCode::Char('u'), KeyModifiers::NONE),
-            ("p", "pass", KeyCode::Char('p'), KeyModifiers::NONE),
-            ("t", "totp", KeyCode::Char('t'), KeyModifiers::NONE),
-            ("l", "url", KeyCode::Char('l'), KeyModifiers::NONE),
-            ("r", "reveal", KeyCode::Char('r'), KeyModifiers::NONE),
-            ("s", "sync", KeyCode::Char('s'), KeyModifiers::NONE),
-            ("q", "quit", KeyCode::Char('q'), KeyModifiers::NONE),
-        ],
+        Screen::Main => {
+            let n = KeyModifiers::NONE;
+            let c = |ch| KeyCode::Char(ch);
+            let mut v: KeyItems = vec![];
+            if app.in_trash() {
+                v.push(("R", "restore", c('R'), n));
+                v.push(("D", "delete forever", c('D'), n));
+            } else {
+                v.push(("a", "add", c('a'), n));
+                v.push(("e", "edit", c('e'), n));
+                v.push(("d", "delete", c('d'), n));
+                v.push(("f", "favorite", c('f'), n));
+                v.push(("m", "move", c('m'), n));
+            }
+            v.extend([
+                ("u", "user", c('u'), n),
+                ("p", "pass", c('p'), n),
+                ("t", "totp", c('t'), n),
+                ("l", "url", c('l'), n),
+                ("r", "reveal", c('r'), n),
+                ("/", "filter", c('/'), n),
+                ("g", "generate", c('g'), n),
+                ("s", "sync", c('s'), n),
+                ("Tab", "panel", KeyCode::Tab, n),
+                ("N", "new folder", c('N'), n),
+                ("?", "help", c('?'), n),
+                ("q", "quit", c('q'), n),
+            ]);
+            v
+        }
         Screen::Checking => vec![("q", "quit", KeyCode::Char('q'), KeyModifiers::NONE)],
     };
     let ov_items = overlay_keys(app);
@@ -160,6 +192,13 @@ fn overlay_keys(app: &App) -> Option<KeyItems> {
         Overlay::Prompt(_) => vec![
             ("Enter", "ok", KeyCode::Enter, none),
             ("Esc", "cancel", KeyCode::Esc, none),
+        ],
+        Overlay::Gen(_) => vec![
+            ("↑↓", "option", KeyCode::Down, none),
+            ("←→", "change", KeyCode::Right, none),
+            ("r", "regenerate", KeyCode::Char('r'), none),
+            ("c", "copy", KeyCode::Char('c'), none),
+            ("Esc", "close", KeyCode::Esc, none),
         ],
         Overlay::Help => vec![("Esc", "close", KeyCode::Esc, none)],
     })
@@ -224,6 +263,7 @@ fn draw_overlay(f: &mut Frame, app: &mut App, area: Rect) {
                 r,
             );
         }
+        Overlay::Gen(g) => draw_gen(f, app, area, g),
         Overlay::Help => draw_help(f, area),
     }
     app.overlay = Some(ov);
@@ -306,11 +346,73 @@ fn draw_form(f: &mut Frame, app: &mut App, area: Rect, form: &crate::form::Form)
     }
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
-    let text = "";
-    let r = centered(area, 70, 10);
+fn draw_gen(f: &mut Frame, app: &mut App, area: Rect, g: &crate::app::GenState) {
+    let r = centered(area, 56.min(area.width), 15.min(area.height));
     f.render_widget(Clear, r);
-    f.render_widget(Paragraph::new(text).block(block("Help", true)), r);
+    let blk = block("⚄ Generator", true);
+    let inner = blk.inner(r);
+    f.render_widget(blk, r);
+    let o = &g.opts;
+    let onoff = |b: bool| if b { "[x]" } else { "[ ]" };
+    let rows: Vec<(&str, String)> = vec![
+        ("Type", format!("‹ {} ›", if o.passphrase { "Passphrase" } else { "Password" })),
+        ("Length", format!("‹ {} ›", o.length)),
+        ("Uppercase", onoff(o.upper).into()),
+        ("Lowercase", onoff(o.lower).into()),
+        ("Numbers", onoff(o.number).into()),
+        ("Special", onoff(o.special).into()),
+        ("Words", format!("‹ {} ›", o.words)),
+        ("Separator", format!("{}{}", o.separator, if g.sel == 7 { "▏" } else { "" })),
+    ];
+    let res = if g.result.is_empty() { "…".to_string() } else { g.result.clone() };
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(clip_to(&res, inner.width as usize), Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)))).alignment(Alignment::Center),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+    for (i, (label, val)) in rows.iter().enumerate() {
+        let dim = (o.passphrase && (1..=5).contains(&i)) || (!o.passphrase && i >= 6);
+        let rr = Rect::new(inner.x, inner.y + 3 + i as u16, inner.width, 1);
+        let sel = i == g.sel;
+        let st = if dim { muted().add_modifier(Modifier::DIM) } else if sel { accent() } else { Style::default() };
+        f.render_widget(Paragraph::new(format!("{}{} {}", if sel { "▌" } else { " " }, pad(label, 14), val)).style(st), rr);
+    }
+}
+
+fn draw_help(f: &mut Frame, area: Rect) {
+    let rows: [(&str, &str); 25] = [
+        ("↑↓ PgUp PgDn", "move in the focused panel"),
+        ("Tab / ← →", "switch panel (sidebar, list, details)"),
+        ("Enter", "go deeper; in details, copy the field"),
+        ("/", "filter by name, user, URL or notes (Esc clears)"),
+        ("u p t l", "copy username, password, one-time code, first URL"),
+        ("r", "reveal or hide a hidden field"),
+        ("a", "add an item (login, note, card, identity)"),
+        ("e", "edit the selected item"),
+        ("d", "delete (moves to the trash, asks first)"),
+        ("f", "toggle favorite"),
+        ("m", "move the item to a folder"),
+        ("N E X", "new, rename, delete a folder (select it first)"),
+        ("R", "restore from the trash"),
+        ("D", "delete forever, in the trash (type delete)"),
+        ("g", "password and passphrase generator"),
+        ("s", "sync with the server"),
+        ("? F1", "this help"),
+        ("q", "quit (the vault stays unlocked for other tools)"),
+        ("", ""),
+        ("In a form", "Tab next, ^S save, Esc cancel, ^G generate"),
+        ("", "^N add URL, ^F add field, ^D remove, ^R reveal"),
+        ("", ""),
+        ("Mouse", "click selects or presses a button, wheel scrolls"),
+        ("Clipboard", "cleared after 30 s if unchanged"),
+        ("Lock", "after 10 idle minutes the session key is dropped"),
+    ];
+    let r = centered(area, 84.min(area.width), (rows.len() as u16 + 2).min(area.height));
+    f.render_widget(Clear, r);
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|(k, d)| Line::from(vec![Span::styled(pad(k, 14), accent()), Span::raw(d.to_string())]))
+        .collect();
+    f.render_widget(Paragraph::new(lines).block(block("? Help", true)), r);
 }
 
 fn draw_message(f: &mut Frame, area: Rect, title: &str, text: &str, _err: bool) {

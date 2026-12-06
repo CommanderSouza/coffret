@@ -100,7 +100,16 @@ pub struct Prompt {
     pub purpose: PromptFor,
 }
 
+pub struct GenState {
+    pub opts: GenOpts,
+    pub result: String,
+    pub sel: usize,
+}
+
+pub const GEN_ROWS: usize = 8;
+
 pub enum Overlay {
+    Gen(Box<GenState>),
     Form(Box<Form>),
     Confirm(Confirm),
     Chooser(Chooser),
@@ -396,7 +405,9 @@ impl App {
                 self.notify(format!("Failed: {e}"), NoticeKind::Error);
             }
             (Tag::Gen, Ok(pw)) => {
-                if let Some(Overlay::Form(f)) = &mut self.overlay {
+                if let Some(Overlay::Gen(g)) = &mut self.overlay {
+                    g.result = pw;
+                } else if let Some(Overlay::Form(f)) = &mut self.overlay {
                     let r = &f.rows[f.focus];
                     if r.kind == Kind::Secret {
                         let key = r.key.clone();
@@ -597,6 +608,7 @@ impl App {
                     self.overlay = Some(Overlay::Prompt(p));
                 }
             },
+            Overlay::Gen(g) => self.gen_key(g, k),
             Overlay::Help => {}
         }
     }
@@ -625,9 +637,189 @@ impl App {
         }
     }
 
-    fn finish_prompt(&mut self, _p: Prompt) {}
+    fn finish_prompt(&mut self, p: Prompt) {
+        let name = p.input.text.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        match p.purpose {
+            PromptFor::NewFolder => self.write("Creating folder", "Folder created", move |bw, s| bw.create_folder(s, &name)),
+            PromptFor::RenameFolder(id) => self.write("Renaming folder", "Folder renamed", move |bw, s| bw.rename_folder(s, &id, &name)),
+        }
+    }
 
-    fn run_act(&mut self, _a: Act) {}
+    fn run_act(&mut self, a: Act) {
+        match a {
+            Act::Discard(_) => {}
+            Act::Trash(id) => self.write("Deleting", "Moved to the trash", move |bw, s| bw.delete_item(s, &id, false)),
+            Act::Purge(id) => self.write("Deleting forever", "Deleted forever", move |bw, s| bw.delete_item(s, &id, true)),
+            Act::DeleteFolder(id) => {
+                self.side_sel = 0;
+                self.write("Deleting folder", "Folder deleted", move |bw, s| bw.delete_folder(s, &id))
+            }
+        }
+    }
+
+    fn ask_trash(&mut self) {
+        let Some(item) = self.selected() else { return };
+        let id = item.id().to_string();
+        if self.in_trash() {
+            self.overlay = Some(Overlay::Confirm(Confirm {
+                title: "Delete forever?".into(),
+                lines: vec![
+                    format!("\"{}\" will be deleted permanently.", item.name()),
+                    "This cannot be undone.".into(),
+                ],
+                act: Act::Purge(id),
+                word: Some("delete"),
+                typed: Input::default(),
+            }));
+        } else {
+            self.overlay = Some(Overlay::Confirm(Confirm {
+                title: "Delete item?".into(),
+                lines: vec![format!("\"{}\" moves to the trash.", item.name())],
+                act: Act::Trash(id),
+                word: None,
+                typed: Input::default(),
+            }));
+        }
+    }
+
+    fn toggle_favorite(&mut self) {
+        if self.in_trash() {
+            return;
+        }
+        let Some(item) = self.selected() else { return };
+        let mut v = item.raw.clone();
+        let now = !item.favorite();
+        v["favorite"] = Value::Bool(now);
+        let id = item.id().to_string();
+        self.write("Saving", if now { "Added to favorites" } else { "Removed from favorites" }, move |bw, s| bw.edit_item(s, &id, &v));
+    }
+
+    fn open_move(&mut self) {
+        let Some(item) = self.selected() else { return };
+        if self.in_trash() {
+            return;
+        }
+        let mut opts = vec!["No folder".to_string()];
+        let mut ids = vec![None];
+        for f in &self.folders {
+            opts.push(f.name.clone());
+            ids.push(Some(f.id.clone()));
+        }
+        let sel = ids.iter().position(|i| i.as_deref() == item.folder_id()).unwrap_or(0);
+        self.overlay = Some(Overlay::Chooser(Chooser {
+            title: "Move to folder".into(),
+            opts,
+            ids,
+            sel,
+            purpose: ChooseFor::MoveTo(item.id().to_string()),
+        }));
+    }
+
+    fn folder_key(&mut self, c: char) {
+        let Side::Folder(i) = self.side() else {
+            if c == 'N' {
+                self.overlay = Some(Overlay::Prompt(Prompt { title: "New folder".into(), input: Input::default(), purpose: PromptFor::NewFolder }));
+            } else {
+                self.notify("Select a folder in the sidebar first", NoticeKind::Warn);
+            }
+            return;
+        };
+        let Some(folder) = self.folders.get(i).cloned() else { return };
+        match c {
+            'N' => self.overlay = Some(Overlay::Prompt(Prompt { title: "New folder".into(), input: Input::default(), purpose: PromptFor::NewFolder })),
+            'E' => {
+                self.overlay = Some(Overlay::Prompt(Prompt {
+                    title: "Rename folder".into(),
+                    input: Input::new(&folder.name),
+                    purpose: PromptFor::RenameFolder(folder.id),
+                }))
+            }
+            _ => {
+                self.overlay = Some(Overlay::Confirm(Confirm {
+                    title: "Delete folder?".into(),
+                    lines: vec![format!("Folder \"{}\" is deleted. Its items move to No folder.", folder.name)],
+                    act: Act::DeleteFolder(folder.id),
+                    word: None,
+                    typed: Input::default(),
+                }))
+            }
+        }
+    }
+
+    fn restore(&mut self) {
+        if !self.in_trash() {
+            return;
+        }
+        if let Some(item) = self.selected() {
+            let id = item.id().to_string();
+            self.write("Restoring", "Restored", move |bw, s| bw.restore_item(s, &id));
+        }
+    }
+
+    fn open_gen(&mut self) {
+        self.overlay = Some(Overlay::Gen(Box::new(GenState { opts: self.gen_opts.clone(), result: String::new(), sel: 0 })));
+        self.regen();
+    }
+
+    fn regen(&mut self) {
+        let o = match &self.overlay {
+            Some(Overlay::Gen(g)) => g.opts.clone(),
+            _ => self.gen_opts.clone(),
+        };
+        self.gen_opts = o.clone();
+        let sess = self.session_str();
+        self.spawn(Tag::Gen, "Generating", move |bw| bw.generate(sess.as_deref(), &o));
+    }
+
+    fn gen_key(&mut self, mut g: Box<GenState>, k: KeyEvent) {
+        let mut changed = false;
+        let delta: i32 = match k.code {
+            KeyCode::Left => -1,
+            KeyCode::Right | KeyCode::Char(' ') => 1,
+            _ => 0,
+        };
+        // Row order: mode, length, upper, lower, numbers, special, words, separator.
+        match k.code {
+            KeyCode::Esc => return,
+            KeyCode::Up => g.sel = g.sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Tab => g.sel = (g.sel + 1).min(GEN_ROWS - 1),
+            KeyCode::Char('c') | KeyCode::Char('y') if g.sel != 7 => {
+                let r = g.result.clone();
+                self.copy("generated password", &r);
+            }
+            KeyCode::Enter => changed = true,
+            KeyCode::Char('r') if g.sel != 7 => changed = true,
+            _ if g.sel == 7 => {
+                let mut inp = Input::new(&g.opts.separator);
+                if inp.key(k) {
+                    g.opts.separator = inp.text.clone();
+                    changed = true;
+                }
+            }
+            _ if delta != 0 => {
+                let o = &mut g.opts;
+                match g.sel {
+                    0 => o.passphrase = !o.passphrase,
+                    1 => o.length = (o.length as i32 + delta).clamp(5, 128) as u32,
+                    2 => o.upper = !o.upper,
+                    3 => o.lower = !o.lower,
+                    4 => o.number = !o.number,
+                    5 => o.special = !o.special,
+                    6 => o.words = (o.words as i32 + delta).clamp(3, 20) as u32,
+                    _ => {}
+                }
+                changed = true;
+            }
+            _ => {}
+        }
+        self.overlay = Some(Overlay::Gen(g));
+        if changed {
+            self.regen();
+        }
+    }
 
     pub fn sides(&self) -> Vec<SideEntry> {
         let n = |f: &dyn Fn(&Item) -> bool| self.items.iter().filter(|i| f(i)).count();
@@ -883,6 +1075,14 @@ impl App {
             }
             KeyCode::Char('s') => self.sync(),
             KeyCode::Char('a') => self.open_add(),
+            KeyCode::Char('d') => self.ask_trash(),
+            KeyCode::Char('D') if self.in_trash() => self.ask_trash(),
+            KeyCode::Char('R') => self.restore(),
+            KeyCode::Char('f') => self.toggle_favorite(),
+            KeyCode::Char('m') => self.open_move(),
+            KeyCode::Char('g') => self.open_gen(),
+            KeyCode::Char(c @ ('N' | 'E' | 'X')) => self.folder_key(c),
+            KeyCode::Char('?') | KeyCode::F(1) => self.overlay = Some(Overlay::Help),
             KeyCode::Char('e') => self.open_edit(),
             _ => {}
         }
