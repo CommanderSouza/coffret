@@ -1,0 +1,414 @@
+//! Drawing. ANSI colours only, so the terminal's theme decides the real colours.
+
+use crate::app::{App, Focus, Hit, NoticeKind, Screen};
+use crate::model;
+use crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+
+pub const ACCENT: Color = Color::Blue;
+pub const MUTED: Color = Color::Gray;
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+pub fn muted() -> Style {
+    Style::default().fg(MUTED)
+}
+pub fn accent() -> Style {
+    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+}
+pub fn selected() -> Style {
+    Style::default().fg(Color::Black).bg(Color::Cyan)
+}
+
+pub fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width);
+    let h = h.min(area.height);
+    Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
+}
+
+pub fn spinner(tick: u64) -> &'static str {
+    SPINNER[(tick as usize / 1) % SPINNER.len()]
+}
+
+pub fn block(title: &str, focused: bool) -> Block<'static> {
+    let color = if focused { ACCENT } else { MUTED };
+    let b = Block::default().borders(Borders::ALL).border_style(Style::default().fg(color));
+    if title.is_empty() {
+        b
+    } else {
+        b.title(Span::styled(format!(" {title} "), if focused { accent() } else { muted() }))
+    }
+}
+
+/// The bottom line: clickable keys. Registers a hit rectangle per item.
+pub fn key_bar(app: &mut App, f: &mut Frame, area: Rect, items: &[(&str, &str, KeyCode, KeyModifiers)]) {
+    let total: usize = items.iter().map(|(k, a, ..)| k.chars().count() + a.chars().count() + 4).sum();
+    let mut x = area.x + (area.width.saturating_sub(total as u16)) / 2;
+    let mut spans = vec![];
+    for (key, action, code, mods) in items {
+        let w = (key.chars().count() + action.chars().count() + 1) as u16;
+        if x + w > area.x + area.width {
+            break;
+        }
+        app.hits.push((Rect::new(x, area.y, w, 1), Hit::Key(*code, *mods)));
+        spans.push(Span::styled(key.to_string(), accent()));
+        spans.push(Span::styled(format!(" {action}"), muted()));
+        spans.push(Span::raw("   "));
+        x += w + 3;
+    }
+    let line = Line::from(spans).alignment(Alignment::Center);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+pub fn notice_line(app: &App, f: &mut Frame, area: Rect) {
+    let mut spans = vec![];
+    if let Some(b) = &app.busy {
+        spans.push(Span::styled(format!("{} {b}…", spinner(app.tick)), Style::default().fg(Color::Cyan)));
+    } else if let Some((t, kind, _)) = &app.notice {
+        let (g, c) = match kind {
+            NoticeKind::Info => ("ⓘ", ACCENT),
+            NoticeKind::Ok => ("✓", Color::Green),
+            NoticeKind::Warn => ("⚠", Color::Yellow),
+            NoticeKind::Error => ("✗", Color::Red),
+        };
+        spans.push(Span::styled(format!("{g} {t}"), Style::default().fg(c)));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)).alignment(Alignment::Center), area);
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    app.hits.clear();
+    let area = f.area();
+    let [body, notice, keys] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(1), Constraint::Length(1)]).areas(area);
+    match app.screen {
+        Screen::Checking => draw_message(f, body, "Coffret", "Checking the Bitwarden CLI…", false),
+        Screen::Fatal(_) => draw_fatal(f, app, body),
+        Screen::Lock => draw_lock(f, app, body),
+        Screen::Main => draw_main(f, app, body),
+    }
+    notice_line(app, f, notice);
+    let items: Vec<(&str, &str, KeyCode, KeyModifiers)> = match app.screen {
+        Screen::Lock => vec![
+            ("Enter", "unlock", KeyCode::Enter, KeyModifiers::NONE),
+            ("Esc", "quit", KeyCode::Esc, KeyModifiers::NONE),
+        ],
+        Screen::Fatal(_) => vec![
+            ("r", "check again", KeyCode::Char('r'), KeyModifiers::NONE),
+            ("q", "quit", KeyCode::Char('q'), KeyModifiers::NONE),
+        ],
+        Screen::Main => vec![
+            ("↑↓", "move", KeyCode::Down, KeyModifiers::NONE),
+            ("Tab", "panel", KeyCode::Tab, KeyModifiers::NONE),
+            ("/", "filter", KeyCode::Char('/'), KeyModifiers::NONE),
+            ("u", "user", KeyCode::Char('u'), KeyModifiers::NONE),
+            ("p", "pass", KeyCode::Char('p'), KeyModifiers::NONE),
+            ("t", "totp", KeyCode::Char('t'), KeyModifiers::NONE),
+            ("l", "url", KeyCode::Char('l'), KeyModifiers::NONE),
+            ("r", "reveal", KeyCode::Char('r'), KeyModifiers::NONE),
+            ("s", "sync", KeyCode::Char('s'), KeyModifiers::NONE),
+            ("q", "quit", KeyCode::Char('q'), KeyModifiers::NONE),
+        ],
+        Screen::Checking => vec![("q", "quit", KeyCode::Char('q'), KeyModifiers::NONE)],
+    };
+    key_bar(app, f, keys, &items);
+}
+
+fn draw_message(f: &mut Frame, area: Rect, title: &str, text: &str, _err: bool) {
+    let r = centered(area, 60, 5);
+    let p = Paragraph::new(text.to_string()).alignment(Alignment::Center).block(block(title, true));
+    f.render_widget(Clear, r);
+    f.render_widget(p, r);
+}
+
+fn draw_fatal(f: &mut Frame, app: &App, area: Rect) {
+    let Screen::Fatal(msg) = &app.screen else { return };
+    let lines = vec![
+        Line::from(Span::styled(format!("✗ {msg}"), Style::default().fg(Color::Red))),
+        Line::raw(""),
+        Line::from("Log in once in a terminal, then press r:"),
+        Line::from(Span::styled("  bw config server <your server url>", accent())),
+        Line::from(Span::styled("  bw login", accent())),
+    ];
+    let r = centered(area, 64, lines.len() as u16 + 2);
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center).block(block("󰌾 Coffret", true)), r);
+}
+
+fn draw_lock(f: &mut Frame, app: &App, area: Rect) {
+    let masked: String = "•".repeat(app.password.len());
+    let mut lines = vec![
+        Line::from(Span::styled("󰌾", accent())).alignment(Alignment::Center),
+        Line::from("The vault is locked").alignment(Alignment::Center),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("Master password ", muted()),
+            Span::raw(format!("{masked}{}", if app.busy.is_some() { "" } else { "▏" })),
+        ])
+        .alignment(Alignment::Center),
+        Line::raw(""),
+    ];
+    if let Some(e) = &app.lock_error {
+        lines.push(Line::from(Span::styled(format!("✗ {e}"), Style::default().fg(Color::Red))).alignment(Alignment::Center));
+    }
+    let r = centered(area, 56, 9);
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(lines).block(block("Coffret", true)), r);
+}
+
+/// Keep the selected row inside a window of `h` rows.
+pub fn follow(sel: usize, off: usize, h: usize) -> usize {
+    if h == 0 {
+        0
+    } else if sel < off {
+        sel
+    } else if sel >= off + h {
+        sel + 1 - h
+    } else {
+        off
+    }
+}
+
+fn pad(s: &str, w: usize) -> String {
+    let n = s.chars().count();
+    if n >= w {
+        s.chars().take(w).collect()
+    } else {
+        format!("{s}{}", " ".repeat(w - n))
+    }
+}
+
+fn clip_to(s: &str, w: usize) -> String {
+    if s.chars().count() <= w {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(w.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
+}
+
+fn draw_main(f: &mut Frame, app: &mut App, area: Rect) {
+    let wide = area.width >= 96;
+    let (side_r, list_r, det_r) = if wide {
+        let [a, b, c] = Layout::horizontal([
+            Constraint::Length(24),
+            Constraint::Percentage(38),
+            Constraint::Min(30),
+        ])
+        .areas(area);
+        (Some(a), Some(b), Some(c))
+    } else {
+        match app.focus {
+            Focus::Side => (Some(area), None, None),
+            Focus::List => (None, Some(area), None),
+            Focus::Detail => (None, None, Some(area)),
+        }
+    };
+    if let Some(r) = side_r {
+        draw_side(f, app, r);
+    }
+    if let Some(r) = list_r {
+        draw_list(f, app, r);
+    }
+    if let Some(r) = det_r {
+        draw_detail(f, app, r);
+    }
+}
+
+fn draw_side(f: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.focus == Focus::Side;
+    let title = Line::from(vec![Span::styled(" ⚿ Coffret ", accent())]);
+    let blk = block("", focused).title(title);
+    let inner = blk.inner(area);
+    f.render_widget(blk, area);
+    app.scroll_areas.push((area, Focus::Side));
+    let entries = app.sides();
+    let h = inner.height as usize;
+    app.side_off = follow(app.side_sel, app.side_off, h);
+    for (n, e) in entries.iter().enumerate().skip(app.side_off).take(h) {
+        let y = inner.y + (n - app.side_off) as u16;
+        let r = Rect::new(inner.x, y, inner.width, 1);
+        let sel = n == app.side_sel;
+        let count = e.count.to_string();
+        let label = pad(&format!("{} {}", e.glyph, e.label), (r.width as usize).saturating_sub(count.len() + 2));
+        let line = format!("{}{label} {count}", if sel { "▌" } else { " " });
+        let st = if sel && focused {
+            selected()
+        } else if sel {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        f.render_widget(Paragraph::new(clip_to(&line, r.width as usize)).style(st), r);
+        app.hits.push((r, Hit::Side(n)));
+    }
+}
+
+fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.focus == Focus::List;
+    let entries = app.sides();
+    let name = entries.get(app.side_sel).map(|e| e.label.clone()).unwrap_or_default();
+    let count = app.view().len();
+    let blk = block("", focused)
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(format!(" {name} "), selected().add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
+        ]))
+        .title_top(Line::from(Span::styled(format!(" {count} "), muted())).right_aligned());
+    let inner = blk.inner(area);
+    f.render_widget(blk, area);
+    app.scroll_areas.push((area, Focus::List));
+    let mut body = inner;
+    if app.filtering || !app.filter.text.is_empty() {
+        let r = Rect::new(inner.x, inner.y, inner.width, 1);
+        let cursor = if app.filtering { "▏" } else { "" };
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("⌕ ", accent()),
+                Span::raw(format!("{}{cursor}", app.filter.text)),
+            ])),
+            r,
+        );
+        body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1));
+    }
+    let view: Vec<model::Item> = app.view().into_iter().cloned().collect();
+    if view.is_empty() {
+        let msg = if app.filter.text.is_empty() { "Nothing here yet" } else { "No match" };
+        f.render_widget(Paragraph::new(msg).style(muted()).alignment(Alignment::Center), Rect::new(body.x, body.y + body.height / 2, body.width, 1));
+        return;
+    }
+    let rows = (body.height / 2) as usize;
+    app.list_rows = rows.max(1);
+    app.list_off = follow(app.list_sel, app.list_off, rows);
+    let w = body.width as usize;
+    let sel_i = app.list_sel;
+    let off = app.list_off;
+    let mut draws = vec![];
+    for (n, it) in view.iter().enumerate().skip(off).take(rows) {
+        let r = Rect::new(body.x, body.y + ((n - off) * 2) as u16, body.width, 2);
+        let sel = n == sel_i;
+        let fav = if it.favorite() { "♥" } else { " " };
+        let l1 = format!("{}{} {}", if sel { "▌" } else { " " }, model::type_glyph(it.kind()), it.name());
+        let l1 = format!("{}{fav}", pad(&clip_to(&l1, w.saturating_sub(2)), w.saturating_sub(1)));
+        let l2 = format!("   {}", it.summary());
+        draws.push((r, n, l1, clip_to(&l2, w), sel));
+    }
+    for (r, n, l1, l2, sel) in draws {
+        let (s1, s2) = if sel && focused {
+            (selected(), selected())
+        } else if sel {
+            (Style::default().add_modifier(Modifier::BOLD), muted())
+        } else {
+            (Style::default(), muted())
+        };
+        f.render_widget(Paragraph::new(vec![Line::styled(l1, s1), Line::styled(pad(&l2, w), s2)]), r);
+        app.hits.push((r, Hit::Row(n)));
+    }
+    if view.len() > rows {
+        let thumb = scroll_thumb(inner, view.len(), rows, app.list_off);
+        f.render_widget(Paragraph::new("┃").style(Style::default().fg(ACCENT)), thumb);
+    }
+}
+
+/// A one-cell scroll thumb on the right border.
+fn scroll_thumb(inner: Rect, total: usize, shown: usize, off: usize) -> Rect {
+    let h = inner.height.max(1) as usize;
+    let y = if total <= shown { 0 } else { off * (h - 1) / (total - shown).max(1) };
+    Rect::new(inner.x + inner.width, inner.y + y.min(h - 1) as u16, 1, 1)
+}
+
+fn draw_detail(f: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.focus == Focus::Detail;
+    let item = app.selected();
+    let title = match &item {
+        Some(i) => format!(" ⓘ {} ", clip_to(i.name(), area.width.saturating_sub(10) as usize)),
+        None => " ⓘ Details ".to_string(),
+    };
+    let blk = block(&title[1..title.len() - 1], focused);
+    let inner = blk.inner(area);
+    f.render_widget(blk, area);
+    app.scroll_areas.push((area, Focus::Detail));
+    let Some(item) = item else {
+        f.render_widget(Paragraph::new("Select an item").style(muted()).alignment(Alignment::Center), Rect::new(inner.x, inner.y + inner.height / 2, inner.width, 1));
+        return;
+    };
+    let rows = app.detail_rows();
+    let label_w = 18usize;
+    let btn_w = 8usize;
+    let val_w = (inner.width as usize).saturating_sub(label_w + btn_w + 2).max(8);
+    // Lay every row out as lines first, so the scroll follows the selected row.
+    let mut lines: Vec<(usize, Line)> = vec![];
+    let mut first_line_of = vec![];
+    for (n, r) in rows.iter().enumerate() {
+        first_line_of.push(lines.len());
+        let shown = if r.secret && !app.is_revealed(item.id(), &r.key) {
+            "••••••••••".to_string()
+        } else {
+            r.value.clone()
+        };
+        let mut chunks: Vec<String> = vec![];
+        for part in shown.split('\n') {
+            let cs: Vec<char> = part.chars().collect();
+            if cs.is_empty() {
+                chunks.push(String::new());
+            }
+            for c in cs.chunks(val_w) {
+                chunks.push(c.iter().collect());
+            }
+        }
+        let sel = n == app.detail_sel;
+        let marker = if sel { "▌" } else { " " };
+        for (k, c) in chunks.iter().enumerate() {
+            let label = if k == 0 { pad(&r.label, label_w) } else { " ".repeat(label_w) };
+            let vst = if r.key == "totp" { Style::default().fg(Color::Green) } else { Style::default() };
+            let mut spans = vec![Span::raw(marker), Span::styled(label, muted()), Span::raw(" "), Span::styled(pad(c, val_w), vst)];
+            if k == 0 {
+                let mut b = String::new();
+                if r.copy.is_some() {
+                    b.push_str(" ⧉ ");
+                }
+                if r.secret {
+                    b.push_str(if app.is_revealed(item.id(), &r.key) { " ◎ " } else { " ◉ " });
+                }
+                spans.push(Span::styled(b, Style::default().fg(Color::Cyan)));
+            }
+            let mut line = Line::from(spans);
+            if sel && focused {
+                line = line.style(Style::default().add_modifier(Modifier::BOLD));
+            }
+            lines.push((n, line));
+        }
+    }
+    let h = inner.height as usize;
+    app.detail_rows_h = h.max(1);
+    if let Some(&start) = first_line_of.get(app.detail_sel) {
+        let end = lines.iter().rposition(|(n, _)| *n == app.detail_sel).unwrap_or(start);
+        if start < app.detail_off {
+            app.detail_off = start;
+        } else if end >= app.detail_off + h {
+            app.detail_off = (end + 1).saturating_sub(h).min(start);
+        }
+    }
+    let off = app.detail_off.min(lines.len().saturating_sub(1));
+    for (y, (n, line)) in lines.iter().skip(off).take(h).enumerate() {
+        let r = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
+        f.render_widget(Paragraph::new(line.clone()), r);
+        app.hits.push((r, Hit::Detail(*n)));
+        let rw = rows[*n].copy.is_some() as u16;
+        let sw = rows[*n].secret as u16;
+        if first_line_of[*n] == off + y {
+            let bx = r.x + r.width.saturating_sub(btn_w as u16);
+            if sw > 0 {
+                app.hits.push((Rect::new(bx + 3 * rw, r.y, 3, 1), Hit::Reveal(*n)));
+            }
+            if rw > 0 {
+                app.hits.push((Rect::new(bx, r.y, 3, 1), Hit::Copy(*n)));
+            }
+        }
+    }
+}

@@ -33,11 +33,11 @@ pub fn type_name(t: u8) -> &'static str {
 
 pub fn type_glyph(t: u8) -> &'static str {
     match t {
-        LOGIN => "󰌆",
-        NOTE => "󰎞",
-        CARD => "󰆏",
-        IDENTITY => "󰀉",
-        SSH => "󰣀",
+        LOGIN => "⚿",
+        NOTE => "✎",
+        CARD => "▭",
+        IDENTITY => "☺",
+        SSH => "⌁",
         _ => "?",
     }
 }
@@ -343,7 +343,7 @@ pub fn details(item: &Item, totp: Option<Result<(String, u64), String>>, folder:
                 3 => (name.to_string(), "(linked to another field)".into(), false, None),
                 _ => (name.to_string(), val.to_string(), false, Some(val.to_string())),
             };
-            rows.push(Detail { key: format!("cf.{n}"), label: format!("{label} (custom)"), value, secret, copy });
+            rows.push(Detail { key: format!("cf.{n}"), label: label, value, secret, copy });
         }
     }
     p!("notes", "Notes", item.notes(), false);
@@ -362,6 +362,11 @@ pub fn details(item: &Item, totp: Option<Result<(String, u64), String>>, folder:
     p!("created", "Created", &date(&r["creationDate"]), false);
     p!("modified", "Modified", &date(&r["revisionDate"]), false);
     p!("deleted", "Deleted", &date(&r["deletedDate"]), false);
+    for row in rows.iter_mut() {
+        if ["type", "folder", "created", "modified", "deleted", "brand", "expiry"].contains(&row.key.as_str()) {
+            row.copy = None;
+        }
+    }
     rows
 }
 

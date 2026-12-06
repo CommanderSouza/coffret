@@ -22,17 +22,13 @@ pub fn copy(value: &str) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot run wl-copy: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("no stdin")?
-        .write_all(value.as_bytes())
-        .map_err(|e| e.to_string())?;
-    // wl-copy stays alive to serve the selection; do not wait for it.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    {
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        stdin.write_all(value.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    // wl-copy forks into the background once it owns the selection, so this returns quickly.
+    let st = child.wait().map_err(|e| e.to_string())?;
+    if st.success() { Ok(()) } else { Err("wl-copy failed (no Wayland session?)".into()) }
 }
 
 /// Schedule the clear in a detached shell so it still happens if Coffret quits. The value

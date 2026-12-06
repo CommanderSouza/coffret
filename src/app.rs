@@ -1,0 +1,674 @@
+//! Application state, background jobs and input handling.
+
+use crate::bw::Bw;
+use crate::input::Input;
+use crate::model::{self, Folder, Item};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+
+pub enum Screen {
+    /// Asking `bw status` at startup.
+    Checking,
+    /// Not logged in, or `bw` unusable: the text says what to do.
+    Fatal(String),
+    Lock,
+    Main,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tag {
+    Status,
+    Unlock,
+    Load,
+    Sync,
+}
+
+pub struct Msg {
+    pub tag: Tag,
+    pub res: Result<String, String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum NoticeKind {
+    Info,
+    Ok,
+    Warn,
+    Error,
+}
+
+/// What a mouse click does. Rebuilt on every draw.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    Key(KeyCode, KeyModifiers),
+    Side(usize),
+    Row(usize),
+    Detail(usize),
+    Copy(usize),
+    Reveal(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Focus {
+    Side,
+    List,
+    Detail,
+}
+
+/// What the item list shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Side {
+    All,
+    Favorites,
+    Kind(u8),
+    /// Index into `folders`.
+    Folder(usize),
+    NoFolder,
+    Trash,
+}
+
+pub struct SideEntry {
+    pub side: Side,
+    pub label: String,
+    pub glyph: &'static str,
+    pub count: usize,
+}
+
+pub struct App {
+    pub bw: Bw,
+    pub tx: Sender<Msg>,
+    pub rx: Receiver<Msg>,
+    pub screen: Screen,
+    pub session: Option<Zeroizing<String>>,
+    pub password: Input,
+    pub lock_error: Option<String>,
+    /// Label of the running background job, shown with a spinner.
+    pub busy: Option<String>,
+    pub notice: Option<(String, NoticeKind, Instant)>,
+    pub items: Vec<Item>,
+    pub trash: Vec<Item>,
+    pub folders: Vec<Folder>,
+    pub last_sync: Option<String>,
+    pub last_activity: Instant,
+    pub idle_timeout: Duration,
+    pub quit: bool,
+    pub tick: u64,
+    pub hits: Vec<(Rect, Hit)>,
+    /// Panels the wheel can scroll, set by the last draw.
+    pub scroll_areas: Vec<(Rect, Focus)>,
+    pub side_sel: usize,
+    pub side_off: usize,
+    pub focus: Focus,
+    pub list_sel: usize,
+    pub list_off: usize,
+    pub list_rows: usize,
+    pub detail_sel: usize,
+    pub detail_off: usize,
+    pub detail_rows_h: usize,
+    pub filter: Input,
+    pub filtering: bool,
+    /// Revealed hidden fields, as "item id:field key".
+    pub revealed: HashSet<String>,
+}
+
+fn now_hhmm() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Local time is not available without a time crate; show UTC offset-free wall clock via `date`.
+    std::process::Command::new("date")
+        .arg("+%H:%M")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("{secs}"))
+}
+
+pub fn idle_from_env() -> Duration {
+    // COFFRET_IDLE_MINUTES, or `idle_minutes = N` in ~/.config/coffret/config.toml, default 10.
+    if let Some(m) = std::env::var("COFFRET_IDLE_MINUTES").ok().and_then(|v| v.parse::<f64>().ok()) {
+        return Duration::from_secs_f64(m.max(0.05) * 60.0);
+    }
+    let path = std::env::var("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config")
+        })
+        .join("coffret/config.toml");
+    if let Ok(text) = std::fs::read_to_string(path) {
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=')
+                && k.trim() == "idle_minutes"
+                && let Ok(m) = v.trim().parse::<f64>()
+            {
+                return Duration::from_secs_f64(m.max(0.05) * 60.0);
+            }
+        }
+    }
+    Duration::from_secs(600)
+}
+
+impl App {
+    pub fn new(bw: Bw) -> App {
+        let (tx, rx) = channel();
+        let mut app = App {
+            bw,
+            tx,
+            rx,
+            screen: Screen::Checking,
+            session: None,
+            password: Input::default(),
+            lock_error: None,
+            busy: None,
+            notice: None,
+            items: vec![],
+            trash: vec![],
+            folders: vec![],
+            last_sync: None,
+            last_activity: Instant::now(),
+            idle_timeout: idle_from_env(),
+            quit: false,
+            tick: 0,
+            hits: vec![],
+            scroll_areas: vec![],
+            side_sel: 0,
+            side_off: 0,
+            focus: Focus::List,
+            list_sel: 0,
+            list_off: 0,
+            list_rows: 10,
+            detail_sel: 0,
+            detail_off: 0,
+            detail_rows_h: 10,
+            filter: Input::default(),
+            filtering: false,
+            revealed: HashSet::new(),
+        };
+        app.check_status();
+        app
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>, kind: NoticeKind) {
+        self.notice = Some((text.into(), kind, Instant::now()));
+    }
+
+    /// Run a bw job off the UI thread; the result arrives as a `Msg`.
+    pub fn spawn<F>(&mut self, tag: Tag, label: &str, f: F)
+    where
+        F: FnOnce(&Bw) -> Result<String, String> + Send + 'static,
+    {
+        self.busy = Some(label.to_string());
+        let bw = self.bw.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = f(&bw);
+            let _ = tx.send(Msg { tag, res });
+        });
+    }
+
+    pub fn check_status(&mut self) {
+        self.screen = Screen::Checking;
+        self.spawn(Tag::Status, "Checking bw", |bw| bw.status().map(|v| v.to_string()));
+    }
+
+    pub fn session_str(&self) -> Option<String> {
+        self.session.as_ref().map(|s| s.to_string())
+    }
+
+    pub fn load(&mut self) {
+        let Some(sess) = self.session_str() else { return };
+        self.spawn(Tag::Load, "Loading vault", move |bw| {
+            bw.load_all(&sess).map(|v| v.to_string())
+        });
+    }
+
+    pub fn sync(&mut self) {
+        let Some(sess) = self.session_str() else { return };
+        self.spawn(Tag::Sync, "Syncing", move |bw| {
+            bw.sync(&sess)?;
+            bw.load_all(&sess).map(|v| v.to_string())
+        });
+    }
+
+    fn start_unlock(&mut self) {
+        if self.password.text.is_empty() || self.busy.is_some() {
+            return;
+        }
+        let pw = Zeroizing::new(self.password.text.clone());
+        self.lock_error = None;
+        self.spawn(Tag::Unlock, "Unlocking", move |bw| {
+            let key = bw.unlock(&pw)?;
+            // Load right away so the vault shows up as soon as possible.
+            let data = bw.load_all(&key)?;
+            Ok(serde_json::json!({"session": key, "data": data}).to_string())
+        });
+    }
+
+    /// Forget the session key and every decrypted item, and go back to the lock screen.
+    /// Never runs `bw lock`: other tools share the same bw data.
+    pub fn lock(&mut self) {
+        self.session = None;
+        self.items.clear();
+        self.trash.clear();
+        self.folders.clear();
+        self.password = Input::default();
+        self.revealed.clear();
+        self.filter = Input::default();
+        self.filtering = false;
+        self.screen = Screen::Lock;
+    }
+
+    fn apply_data(&mut self, data: &Value) {
+        let keep = self.selected().map(|i| i.id().to_string());
+        self.items = model::parse_items(&data["items"]);
+        self.trash = model::parse_items(&data["trash"]);
+        self.folders = model::parse_folders(&data["folders"]);
+        if self.side_sel >= self.sides().len() {
+            self.side_sel = 0;
+        }
+        if let Some(id) = keep
+            && let Some(p) = self.view().iter().position(|i| i.id() == id)
+        {
+            self.list_sel = p;
+        }
+    }
+
+    pub fn on_msg(&mut self, m: Msg) {
+        self.busy = None;
+        match (m.tag, m.res) {
+            (Tag::Status, Ok(out)) => {
+                let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+                match v["status"].as_str() {
+                    Some("unauthenticated") => {
+                        self.screen = Screen::Fatal(
+                            "You are not logged in to Bitwarden.".to_string(),
+                        )
+                    }
+                    _ => self.screen = Screen::Lock,
+                }
+            }
+            (Tag::Status, Err(e)) => self.screen = Screen::Fatal(e),
+            (Tag::Unlock, Ok(out)) => {
+                let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+                self.session = v["session"].as_str().map(|s| Zeroizing::new(s.to_string()));
+                self.apply_data(&v["data"]);
+                self.password = Input::default();
+                self.screen = Screen::Main;
+                self.last_activity = Instant::now();
+                self.sync();
+            }
+            (Tag::Unlock, Err(e)) => {
+                self.password = Input::default();
+                self.lock_error = Some(e);
+            }
+            (Tag::Load, Ok(out)) | (Tag::Sync, Ok(out)) => {
+                let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+                self.apply_data(&v);
+                self.clamp_selection();
+                if m.tag == Tag::Sync {
+                    self.last_sync = Some(now_hhmm());
+                    self.notify("Synced", NoticeKind::Ok);
+                }
+            }
+            (Tag::Load, Err(e)) => self.notify(format!("Load failed: {e}"), NoticeKind::Error),
+            (Tag::Sync, Err(e)) => self.notify(format!("Sync failed: {e}"), NoticeKind::Error),
+        }
+    }
+
+    pub fn on_tick(&mut self) {
+        self.tick = self.tick.wrapping_add(1);
+        if let Some((_, _, t)) = &self.notice
+            && t.elapsed() > Duration::from_secs(6)
+        {
+            self.notice = None;
+        }
+        if matches!(self.screen, Screen::Main) && self.last_activity.elapsed() > self.idle_timeout {
+            self.lock();
+            self.lock_error = Some("Locked after being idle".into());
+        }
+    }
+
+    pub fn on_key(&mut self, k: KeyEvent) {
+        self.last_activity = Instant::now();
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && k.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        match self.screen {
+            Screen::Checking => {
+                if k.code == KeyCode::Char('q') || k.code == KeyCode::Esc {
+                    self.quit = true;
+                }
+            }
+            Screen::Fatal(_) => match k.code {
+                KeyCode::Char('r') | KeyCode::Enter => self.check_status(),
+                KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
+                _ => {}
+            },
+            Screen::Lock => match k.code {
+                KeyCode::Esc => self.quit = true,
+                KeyCode::Enter => self.start_unlock(),
+                _ => {
+                    if self.busy.is_none() {
+                        self.lock_error = None;
+                        self.password.key(k);
+                    }
+                }
+            },
+            Screen::Main => self.main_key(k),
+        }
+    }
+
+    pub fn sides(&self) -> Vec<SideEntry> {
+        let n = |f: &dyn Fn(&Item) -> bool| self.items.iter().filter(|i| f(i)).count();
+        let mut v = vec![
+            SideEntry { side: Side::All, label: "All items".into(), glyph: "▤", count: self.items.len() },
+            SideEntry { side: Side::Favorites, label: "Favorites".into(), glyph: "♥", count: n(&|i| i.favorite()) },
+        ];
+        for (k, label) in [
+            (model::LOGIN, "Logins"),
+            (model::NOTE, "Secure notes"),
+            (model::CARD, "Cards"),
+            (model::IDENTITY, "Identities"),
+            (model::SSH, "SSH keys"),
+        ] {
+            v.push(SideEntry { side: Side::Kind(k), label: label.into(), glyph: model::type_glyph(k), count: n(&|i| i.kind() == k) });
+        }
+        for (idx, f) in self.folders.iter().enumerate() {
+            let id = f.id.clone();
+            v.push(SideEntry { side: Side::Folder(idx), label: f.name.clone(), glyph: "▸", count: n(&|i| i.folder_id() == Some(id.as_str())) });
+        }
+        v.push(SideEntry { side: Side::NoFolder, label: "No folder".into(), glyph: "▸", count: n(&|i| i.folder_id().is_none()) });
+        v.push(SideEntry { side: Side::Trash, label: "Trash".into(), glyph: "⌫", count: self.trash.len() });
+        v
+    }
+
+    pub fn side(&self) -> Side {
+        self.sides().get(self.side_sel).map(|e| e.side).unwrap_or(Side::All)
+    }
+
+    pub fn in_trash(&self) -> bool {
+        self.side() == Side::Trash
+    }
+
+    /// Items shown in the list: the selected category, narrowed by the filter.
+    pub fn view(&self) -> Vec<&Item> {
+        let side = self.side();
+        let src = if side == Side::Trash { &self.trash } else { &self.items };
+        src.iter()
+            .filter(|i| match side {
+                Side::All | Side::Trash => true,
+                Side::Favorites => i.favorite(),
+                Side::Kind(k) => i.kind() == k,
+                Side::Folder(idx) => self.folders.get(idx).is_some_and(|f| i.folder_id() == Some(f.id.as_str())),
+                Side::NoFolder => i.folder_id().is_none(),
+            })
+            .filter(|i| model::matches(i, &self.filter.text))
+            .collect()
+    }
+
+    pub fn selected(&self) -> Option<Item> {
+        self.view().get(self.list_sel).map(|i| (*i).clone())
+    }
+
+    pub fn folder_name(&self, id: Option<&str>) -> String {
+        id.and_then(|id| self.folders.iter().find(|f| f.id == id))
+            .map(|f| f.name.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn detail_rows(&self) -> Vec<model::Detail> {
+        let Some(item) = self.selected() else { return vec![] };
+        let totp = (item.kind() == model::LOGIN && !item.totp().is_empty()).then(|| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            crate::totp::current(item.totp(), now)
+        });
+        model::details(&item, totp, &self.folder_name(item.folder_id()))
+    }
+
+    pub fn is_revealed(&self, item_id: &str, key: &str) -> bool {
+        self.revealed.contains(&format!("{item_id}:{key}"))
+    }
+
+    fn clamp_selection(&mut self) {
+        let n = self.view().len();
+        if self.list_sel >= n {
+            self.list_sel = n.saturating_sub(1);
+        }
+        let d = self.detail_rows().len();
+        if self.detail_sel >= d {
+            self.detail_sel = d.saturating_sub(1);
+        }
+    }
+
+    fn item_changed(&mut self) {
+        self.detail_sel = 0;
+        self.detail_off = 0;
+        self.revealed.clear();
+    }
+
+    pub fn copy(&mut self, what: &str, value: &str) {
+        if value.is_empty() {
+            self.notify(format!("No {what} to copy"), NoticeKind::Warn);
+            return;
+        }
+        match crate::clip::copy(value) {
+            Ok(()) => {
+                crate::clip::schedule_clear(value);
+                self.notify(
+                    format!("Copied {what}, clears in {} s", crate::clip::CLEAR_AFTER_SECS),
+                    NoticeKind::Ok,
+                );
+            }
+            Err(e) => self.notify(e, NoticeKind::Error),
+        }
+    }
+
+    fn copy_field(&mut self, key: &str) {
+        let rows = self.detail_rows();
+        if let Some(r) = rows.iter().find(|r| r.key == key) {
+            let (label, v) = (r.label.to_lowercase(), r.copy.clone().unwrap_or_default());
+            self.copy(&label, &v);
+        } else {
+            self.notify(format!("This item has no {key}"), NoticeKind::Warn);
+        }
+    }
+
+    fn copy_selected_detail(&mut self, idx: usize) {
+        let rows = self.detail_rows();
+        if let Some(r) = rows.get(idx) {
+            let (label, v) = (r.label.to_lowercase(), r.copy.clone().unwrap_or_default());
+            self.copy(&label, &v);
+        }
+    }
+
+    fn reveal(&mut self, idx: usize) {
+        let Some(item) = self.selected() else { return };
+        let rows = self.detail_rows();
+        if let Some(r) = rows.get(idx).filter(|r| r.secret) {
+            let k = format!("{}:{}", item.id(), r.key);
+            if !self.revealed.remove(&k) {
+                self.revealed.insert(k);
+            }
+        }
+    }
+
+    fn move_in(&mut self, focus: Focus, delta: isize) {
+        let len = match focus {
+            Focus::Side => self.sides().len(),
+            Focus::List => self.view().len(),
+            Focus::Detail => self.detail_rows().len(),
+        };
+        let cur = match focus {
+            Focus::Side => &mut self.side_sel,
+            Focus::List => &mut self.list_sel,
+            Focus::Detail => &mut self.detail_sel,
+        };
+        let new = (*cur as isize + delta).clamp(0, len.saturating_sub(1) as isize) as usize;
+        let changed = new != *cur;
+        *cur = new;
+        match focus {
+            Focus::Side if changed => {
+                self.list_sel = 0;
+                self.list_off = 0;
+                self.item_changed();
+            }
+            Focus::List if changed => self.item_changed(),
+            _ => {}
+        }
+        self.clamp_selection();
+    }
+
+    fn page(&self) -> isize {
+        let h = match self.focus {
+            Focus::Side => 8,
+            Focus::List => self.list_rows,
+            Focus::Detail => self.detail_rows_h,
+        };
+        h.saturating_sub(1).max(1) as isize
+    }
+
+    fn filter_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Esc => {
+                self.filter = Input::default();
+                self.filtering = false;
+                self.list_sel = 0;
+                self.item_changed();
+            }
+            KeyCode::Enter | KeyCode::Down => self.filtering = false,
+            _ => {
+                if self.filter.key(k) {
+                    self.list_sel = 0;
+                    self.list_off = 0;
+                    self.item_changed();
+                }
+            }
+        }
+    }
+
+    fn main_key(&mut self, k: KeyEvent) {
+        if self.filtering {
+            self.filter_key(k);
+            return;
+        }
+        let page = self.page();
+        match k.code {
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('/') => {
+                self.filtering = true;
+                self.focus = Focus::List;
+            }
+            KeyCode::Tab | KeyCode::Right => {
+                self.focus = match self.focus {
+                    Focus::Side => Focus::List,
+                    _ => Focus::Detail,
+                }
+            }
+            KeyCode::BackTab | KeyCode::Left => {
+                self.focus = match self.focus {
+                    Focus::Detail => Focus::List,
+                    _ => Focus::Side,
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.move_in(self.focus, -1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_in(self.focus, 1),
+            KeyCode::PageUp => self.move_in(self.focus, -page),
+            KeyCode::PageDown => self.move_in(self.focus, page),
+            KeyCode::Home => self.move_in(self.focus, isize::MIN / 2),
+            KeyCode::End => self.move_in(self.focus, isize::MAX / 2),
+            KeyCode::Enter => match self.focus {
+                Focus::Side => self.focus = Focus::List,
+                Focus::List => self.focus = Focus::Detail,
+                Focus::Detail => {
+                    let i = self.detail_sel;
+                    self.copy_selected_detail(i)
+                }
+            },
+            KeyCode::Esc => match self.focus {
+                Focus::Detail => self.focus = Focus::List,
+                Focus::List if !self.filter.text.is_empty() => {
+                    self.filter = Input::default();
+                    self.list_sel = 0;
+                    self.item_changed();
+                }
+                Focus::List => self.focus = Focus::Side,
+                Focus::Side => {}
+            },
+            KeyCode::Char('u') => self.copy_field("username"),
+            KeyCode::Char('p') => self.copy_field("password"),
+            KeyCode::Char('t') => self.copy_field("totp"),
+            KeyCode::Char('l') => self.copy_field("uri.0"),
+            KeyCode::Char('r') => {
+                let rows = self.detail_rows();
+                let idx = if self.focus == Focus::Detail {
+                    self.detail_sel
+                } else {
+                    rows.iter().position(|r| r.key == "password").unwrap_or(0)
+                };
+                self.reveal(idx);
+            }
+            KeyCode::Char('s') => self.sync(),
+            _ => {}
+        }
+    }
+
+    pub fn on_mouse(&mut self, m: MouseEvent) {
+        self.last_activity = Instant::now();
+        if !matches!(self.screen, Screen::Main | Screen::Lock | Screen::Fatal(_)) {
+            return;
+        }
+        let inside = |r: &Rect| m.column >= r.x && m.column < r.x + r.width && m.row >= r.y && m.row < r.y + r.height;
+        match m.kind {
+            MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                let hit = self.hits.iter().rev().find(|(r, _)| inside(r)).map(|(_, h)| h.clone());
+                match hit {
+                    Some(Hit::Key(code, mods)) => self.on_key(KeyEvent::new(code, mods)),
+                    Some(Hit::Side(i)) => {
+                        self.focus = Focus::Side;
+                        let d = i as isize - self.side_sel as isize;
+                        self.move_in(Focus::Side, d);
+                    }
+                    Some(Hit::Row(i)) => {
+                        self.focus = Focus::List;
+                        let d = i as isize - self.list_sel as isize;
+                        self.move_in(Focus::List, d);
+                    }
+                    Some(Hit::Detail(i)) => {
+                        self.focus = Focus::Detail;
+                        self.detail_sel = i;
+                    }
+                    Some(Hit::Copy(i)) => {
+                        self.focus = Focus::Detail;
+                        self.detail_sel = i;
+                        self.copy_selected_detail(i);
+                    }
+                    Some(Hit::Reveal(i)) => {
+                        self.focus = Focus::Detail;
+                        self.detail_sel = i;
+                        self.reveal(i);
+                    }
+                    None => {}
+                }
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let d = if m.kind == MouseEventKind::ScrollUp { -1 } else { 1 };
+                if let Some((_, f)) = self.scroll_areas.iter().find(|(r, _)| inside(r)).cloned() {
+                    self.move_in(f, d);
+                }
+            }
+            _ => {}
+        }
+    }
+}
