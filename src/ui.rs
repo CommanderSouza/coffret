@@ -90,6 +90,10 @@ pub fn notice_line(app: &App, f: &mut Frame, area: Rect) {
             NoticeKind::Error => ("✗", Color::Red),
         };
         spans.push(Span::styled(format!("{g} {t}"), Style::default().fg(c)));
+    } else if let Some(t) = &app.last_sync
+        && matches!(app.screen, Screen::Main)
+    {
+        spans.push(Span::styled(format!("last sync {t}"), muted()));
     }
     f.render_widget(Paragraph::new(Line::from(spans)).alignment(Alignment::Center), area);
 }
