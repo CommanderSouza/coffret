@@ -6,6 +6,10 @@ description = "A Noctalia terminal manager for a Bitwarden or Vaultwarden vault"
 license = "GPL-3.0-or-later"
 rust-version = "1.85"
 
+[lib]
+name = "coffret"
+path = "src/lib.rs"
+
 [[bin]]
 name = "coffret"
 path = "src/main.rs"

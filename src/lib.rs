@@ -1,0 +1,10 @@
+//! Coffret: a terminal manager for a Bitwarden or Vaultwarden vault, through the `bw` CLI.
+
+pub mod app;
+pub mod bw;
+pub mod clip;
+pub mod form;
+pub mod input;
+pub mod model;
+pub mod totp;
+pub mod ui;

@@ -1,0 +1,130 @@
+//! Drives the whole UI against the fake bw, with a test backend: unlock, browse, click, scroll.
+
+use coffret::app::{App, Focus, Hit, Overlay, Screen};
+use coffret::bw::Bw;
+use coffret::ui;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{Terminal, backend::TestBackend};
+use std::time::{Duration, Instant};
+
+fn app() -> (App, Terminal<TestBackend>) {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("coffret-ui-{}-{n}", std::process::id()));
+    let bw = Bw {
+        path: format!("{}/tests/fake-bw", env!("CARGO_MANIFEST_DIR")),
+        timeout: Duration::from_secs(20),
+        env: vec![("FAKE_BW_DIR".into(), dir.display().to_string())],
+    };
+    (App::new(bw), Terminal::new(TestBackend::new(120, 30)).unwrap())
+}
+
+fn pump(app: &mut App, term: &mut Terminal<TestBackend>, until: impl Fn(&App) -> bool) {
+    let start = Instant::now();
+    while !until(app) {
+        assert!(start.elapsed() < Duration::from_secs(15), "timed out");
+        while let Ok(m) = app.rx.try_recv() {
+            app.on_msg(m);
+        }
+        term.draw(|f| ui::draw(f, app)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    term.draw(|f| ui::draw(f, app)).unwrap();
+}
+
+fn key(app: &mut App, c: KeyCode) {
+    app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
+}
+
+fn click(app: &mut App, col: u16, row: u16) {
+    app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: col, row, modifiers: KeyModifiers::NONE });
+}
+
+fn center(r: ratatui::layout::Rect) -> (u16, u16) {
+    (r.x + r.width / 2, r.y)
+}
+
+#[test]
+fn unlock_click_scroll_and_lock() {
+    let (mut app, mut term) = app();
+    pump(&mut app, &mut term, |a| matches!(a.screen, Screen::Lock));
+    for c in "demo".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Enter);
+    pump(&mut app, &mut term, |a| matches!(a.screen, Screen::Main) && a.busy.is_none());
+    assert_eq!(app.items.len(), 7);
+    assert!(app.session.is_some());
+
+    // Click the third list row.
+    let (r, _) = app.hits.iter().find(|(_, h)| *h == Hit::Row(2)).cloned().unwrap();
+    let (x, y) = center(r);
+    click(&mut app, x, y);
+    assert_eq!(app.list_sel, 2);
+    assert_eq!(app.focus, Focus::List);
+
+    // Click a sidebar entry (Favorites).
+    let (r, _) = app.hits.iter().find(|(_, h)| *h == Hit::Side(1)).cloned().unwrap();
+    let (x, y) = center(r);
+    click(&mut app, x, y);
+    assert_eq!(app.side_sel, 1);
+    assert_eq!(app.view().len(), 1);
+
+    // Wheel scrolls the sidebar when the pointer is over it.
+    let (area, _) = app.scroll_areas.iter().find(|(_, f)| *f == Focus::Side).cloned().unwrap();
+    app.on_mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: area.x + 2, row: area.y + 2, modifiers: KeyModifiers::NONE });
+    assert_eq!(app.side_sel, 2);
+
+    // A key-bar button replays its key: the add button opens the type chooser.
+    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    let (r, _) = app.hits.iter().find(|(_, h)| *h == Hit::Key(KeyCode::Char('a'), KeyModifiers::NONE)).cloned().unwrap();
+    let (x, y) = center(r);
+    click(&mut app, x, y);
+    assert!(matches!(app.overlay, Some(Overlay::Chooser(_))));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none());
+
+    // Filter narrows the list.
+    key(&mut app, KeyCode::Home);
+    key(&mut app, KeyCode::Char('/'));
+    for c in "visa".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    assert_eq!(app.view().len(), 1);
+
+    // Locking drops the session and the decrypted items.
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('L'));
+    assert!(app.session.is_none() && app.items.is_empty());
+    assert!(matches!(app.screen, Screen::Lock));
+}
+
+#[test]
+fn tiny_terminals_do_not_panic() {
+    let (mut app, mut term) = app();
+    pump(&mut app, &mut term, |a| matches!(a.screen, Screen::Lock));
+    for c in "demo".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Enter);
+    pump(&mut app, &mut term, |a| matches!(a.screen, Screen::Main) && a.busy.is_none());
+    for (w, h) in [(1, 1), (10, 3), (20, 6), (40, 10), (60, 12), (100, 20), (200, 60)] {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        for open in ['\0', 'a', 'e', 'g', '?', 'd'] {
+            if open != '\0' {
+                key(&mut app, KeyCode::Char(open));
+                if open == 'a' {
+                    key(&mut app, KeyCode::Enter);
+                }
+            }
+            for focus in [Focus::Side, Focus::List, Focus::Detail] {
+                app.focus = focus;
+                t.draw(|f| ui::draw(f, &mut app)).unwrap();
+            }
+            while app.overlay.is_some() {
+                key(&mut app, KeyCode::Esc);
+                key(&mut app, KeyCode::Char('y'));
+            }
+        }
+    }
+}

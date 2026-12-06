@@ -343,7 +343,7 @@ pub fn details(item: &Item, totp: Option<Result<(String, u64), String>>, folder:
                 3 => (name.to_string(), "(linked to another field)".into(), false, None),
                 _ => (name.to_string(), val.to_string(), false, Some(val.to_string())),
             };
-            rows.push(Detail { key: format!("cf.{n}"), label: label, value, secret, copy });
+            rows.push(Detail { key: format!("cf.{n}"), label, value, secret, copy });
         }
     }
     p!("notes", "Notes", item.notes(), false);

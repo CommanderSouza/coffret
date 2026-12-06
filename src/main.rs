@@ -1,11 +1,4 @@
-mod app;
-mod bw;
-mod clip;
-mod form;
-mod input;
-mod model;
-mod totp;
-mod ui;
+use coffret::{app, bw, ui};
 
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use crossterm::execute;
@@ -22,7 +15,7 @@ Environment:
 Press ? inside Coffret for the keys.";
 
 fn main() {
-    for a in std::env::args().skip(1) {
+    if let Some(a) = std::env::args().nth(1) {
         match a.as_str() {
             "--version" | "-V" => {
                 println!("coffret {}", env!("CARGO_PKG_VERSION"));

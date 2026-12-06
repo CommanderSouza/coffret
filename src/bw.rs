@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 pub struct Bw {
     pub path: String,
     pub timeout: Duration,
+    /// Extra environment for every call (used by the tests to point the fake bw at a scratch vault).
+    pub env: Vec<(String, String)>,
 }
 
 pub fn b64(json: &Value) -> String {
@@ -78,6 +80,7 @@ impl Bw {
         Bw {
             path: std::env::var("COFFRET_BW").unwrap_or_else(|_| "bw".into()),
             timeout: Duration::from_secs(60),
+            env: vec![],
         }
     }
 
@@ -99,7 +102,7 @@ impl Bw {
         if let Some(s) = session {
             cmd.env("BW_SESSION", s);
         }
-        for (k, v) in env {
+        for (k, v) in self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).chain(env.iter().copied()) {
             cmd.env(k, v);
         }
         let mut child = cmd
@@ -255,7 +258,7 @@ mod tests {
 
     #[test]
     fn missing_binary_is_an_error() {
-        let bw = Bw { path: "/nonexistent/bw".into(), timeout: Duration::from_secs(1) };
+        let bw = Bw { path: "/nonexistent/bw".into(), timeout: Duration::from_secs(1), env: vec![] };
         assert!(bw.status().is_err());
     }
 }

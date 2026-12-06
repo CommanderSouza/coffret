@@ -373,6 +373,7 @@ impl App {
                 self.apply_data(&v["data"]);
                 self.password = Input::default();
                 self.screen = Screen::Main;
+                self.item_changed();
                 self.last_activity = Instant::now();
                 self.sync();
             }
@@ -397,6 +398,10 @@ impl App {
                 self.overlay = None;
                 let ok = std::mem::take(&mut self.write_ok);
                 self.notify(ok, NoticeKind::Ok);
+            }
+            (_, Err(e)) if e.to_lowercase().contains("vault is locked") || e.to_lowercase().contains("not logged in") => {
+                self.lock();
+                self.lock_error = Some("The session ended, unlock again".into());
             }
             (Tag::Write, Err(e)) => {
                 if let Some(Overlay::Form(f)) = &mut self.overlay {
@@ -907,7 +912,7 @@ impl App {
     }
 
     fn item_changed(&mut self) {
-        self.detail_sel = 0;
+        self.detail_sel = self.detail_rows().iter().position(|r| r.copy.is_some()).unwrap_or(0);
         self.detail_off = 0;
         self.revealed.clear();
     }
@@ -941,9 +946,10 @@ impl App {
 
     fn copy_selected_detail(&mut self, idx: usize) {
         let rows = self.detail_rows();
-        if let Some(r) = rows.get(idx) {
-            let (label, v) = (r.label.to_lowercase(), r.copy.clone().unwrap_or_default());
-            self.copy(&label, &v);
+        if let Some(r) = rows.get(idx)
+            && let Some(v) = r.copy.clone()
+        {
+            self.copy(&r.label.to_lowercase(), &v);
         }
     }
 
@@ -1074,6 +1080,10 @@ impl App {
                 self.reveal(idx);
             }
             KeyCode::Char('s') => self.sync(),
+            KeyCode::Char('L') => {
+                self.lock();
+                self.lock_error = Some("Locked".into());
+            }
             KeyCode::Char('a') => self.open_add(),
             KeyCode::Char('d') => self.ask_trash(),
             KeyCode::Char('D') if self.in_trash() => self.ask_trash(),

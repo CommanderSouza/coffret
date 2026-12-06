@@ -26,6 +26,10 @@ impl Input {
         self.text.chars().count()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
     fn byte(&self, ch: usize) -> usize {
         self.text.char_indices().nth(ch).map(|x| x.0).unwrap_or(self.text.len())
     }

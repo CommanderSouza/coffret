@@ -31,7 +31,7 @@ pub fn centered(area: Rect, w: u16, h: u16) -> Rect {
 }
 
 pub fn spinner(tick: u64) -> &'static str {
-    SPINNER[(tick as usize / 1) % SPINNER.len()]
+    SPINNER[tick as usize % SPINNER.len()]
 }
 
 pub fn block(title: &str, focused: bool) -> Block<'static> {
@@ -263,7 +263,7 @@ fn draw_overlay(f: &mut Frame, app: &mut App, area: Rect) {
                 r,
             );
         }
-        Overlay::Gen(g) => draw_gen(f, app, area, g),
+        Overlay::Gen(g) => draw_gen(f, area, g),
         Overlay::Help => draw_help(f, area),
     }
     app.overlay = Some(ov);
@@ -346,7 +346,7 @@ fn draw_form(f: &mut Frame, app: &mut App, area: Rect, form: &crate::form::Form)
     }
 }
 
-fn draw_gen(f: &mut Frame, app: &mut App, area: Rect, g: &crate::app::GenState) {
+fn draw_gen(f: &mut Frame, area: Rect, g: &crate::app::GenState) {
     let r = centered(area, 56.min(area.width), 15.min(area.height));
     f.render_widget(Clear, r);
     let blk = block("⚄ Generator", true);
@@ -433,13 +433,13 @@ fn draw_fatal(f: &mut Frame, app: &App, area: Rect) {
     ];
     let r = centered(area, 64, lines.len() as u16 + 2);
     f.render_widget(Clear, r);
-    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center).block(block("󰌾 Coffret", true)), r);
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center).block(block("⚿ Coffret", true)), r);
 }
 
 fn draw_lock(f: &mut Frame, app: &App, area: Rect) {
     let masked: String = "•".repeat(app.password.len());
     let mut lines = vec![
-        Line::from(Span::styled("󰌾", accent())).alignment(Alignment::Center),
+        Line::from(Span::styled("⚿", accent())).alignment(Alignment::Center),
         Line::from("The vault is locked").alignment(Alignment::Center),
         Line::raw(""),
         Line::from(vec![

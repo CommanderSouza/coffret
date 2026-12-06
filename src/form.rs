@@ -2,7 +2,7 @@
 //! clone of it, so fields Coffret does not show survive an edit.
 
 use crate::input::Input;
-use crate::model::{self, CARD, Folder, IDENTITY, LOGIN, NOTE, SSH};
+use crate::model::{self, CARD, Folder, IDENTITY, LOGIN, NOTE};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Map, Value, json};
 
@@ -201,15 +201,11 @@ impl Form {
         rows.push(text("notes", "Notes", Kind::Notes, &get_str(&base, "notes")));
         rows.push(header("Custom fields"));
         let fields = base["fields"].as_array().cloned().unwrap_or_default();
-        let mut next_field = 0;
-        for f in &fields {
-            Self::push_field(&mut rows, next_field, f["name"].as_str().unwrap_or(""), &f["type"], f["value"].as_str().unwrap_or(""));
-            next_field += 1;
+        for (n, f) in fields.iter().enumerate() {
+            Self::push_field(&mut rows, n, f["name"].as_str().unwrap_or(""), &f["type"], f["value"].as_str().unwrap_or(""));
         }
         let title = if edit_id.is_some() { format!("Edit {}", model::type_name(kind).to_lowercase()) } else { format!("New {}", model::type_name(kind).to_lowercase()) };
-        let mut form = Form { title, edit_id, kind, base, rows, focus: 0, off: 0, dirty: false, saving: false, next_group };
-        form.next_group = form.next_group.max(0);
-        form
+        Form { title, edit_id, kind, base, rows, focus: 0, off: 0, dirty: false, saving: false, next_group }
     }
 
     fn push_field(rows: &mut Vec<Row>, n: usize, name: &str, ty: &Value, value: &str) {
@@ -333,10 +329,8 @@ impl Form {
                         self.dirty = true;
                     }
                     (Kind::Text | Kind::Secret, KeyCode::Enter) => self.move_focus(1),
-                    (Kind::Text | Kind::Secret | Kind::Notes, _) => {
-                        if self.rows[self.focus].input.key(k) {
-                            self.dirty = true;
-                        }
+                    (Kind::Text | Kind::Secret | Kind::Notes, _) if self.rows[self.focus].input.key(k) => {
+                        self.dirty = true;
                     }
                     _ => {}
                 }
@@ -348,8 +342,6 @@ impl Form {
     /// The item JSON to send to `bw`: the original with the form's values applied.
     pub fn to_value(&self) -> Value {
         let mut v = self.base.clone();
-        let mut uris: Vec<(usize, Option<String>, Value)> = vec![];
-        let mut fields: Vec<(usize, String, Value, String)> = vec![];
         let mut order_u: Vec<usize> = vec![];
         let mut order_f: Vec<usize> = vec![];
         let mut u_uri = std::collections::HashMap::new();
@@ -435,12 +427,10 @@ impl Form {
             };
             out.push(o);
         }
-        let _ = (&mut uris, &mut fields);
         v["fields"] = Value::Array(out);
         if self.kind == NOTE && v["secureNote"].is_null() {
             v["secureNote"] = json!({"type": 0});
         }
-        let _ = SSH;
         v
     }
 }
