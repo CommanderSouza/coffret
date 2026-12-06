@@ -1,0 +1,414 @@
+//! Vault items as raw JSON with typed accessors. Keeping the raw value means an edit never
+//! drops a field Coffret does not know about.
+
+use serde_json::{Value, json};
+
+pub const LOGIN: u8 = 1;
+pub const NOTE: u8 = 2;
+pub const CARD: u8 = 3;
+pub const IDENTITY: u8 = 4;
+pub const SSH: u8 = 5;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub raw: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+}
+
+pub fn type_name(t: u8) -> &'static str {
+    match t {
+        LOGIN => "Login",
+        NOTE => "Secure note",
+        CARD => "Card",
+        IDENTITY => "Identity",
+        SSH => "SSH key",
+        _ => "Item",
+    }
+}
+
+pub fn type_glyph(t: u8) -> &'static str {
+    match t {
+        LOGIN => "󰌆",
+        NOTE => "󰎞",
+        CARD => "󰆏",
+        IDENTITY => "󰀉",
+        SSH => "󰣀",
+        _ => "?",
+    }
+}
+
+fn s<'a>(v: &'a Value, path: &[&str]) -> &'a str {
+    let mut cur = v;
+    for p in path {
+        cur = &cur[*p];
+    }
+    cur.as_str().unwrap_or("")
+}
+
+impl Item {
+    pub fn id(&self) -> &str {
+        s(&self.raw, &["id"])
+    }
+    pub fn name(&self) -> &str {
+        s(&self.raw, &["name"])
+    }
+    pub fn kind(&self) -> u8 {
+        self.raw["type"].as_u64().unwrap_or(0) as u8
+    }
+    pub fn folder_id(&self) -> Option<&str> {
+        self.raw["folderId"].as_str()
+    }
+    pub fn favorite(&self) -> bool {
+        self.raw["favorite"].as_bool().unwrap_or(false)
+    }
+    pub fn notes(&self) -> &str {
+        s(&self.raw, &["notes"])
+    }
+    pub fn username(&self) -> &str {
+        s(&self.raw, &["login", "username"])
+    }
+    pub fn password(&self) -> &str {
+        s(&self.raw, &["login", "password"])
+    }
+    pub fn totp(&self) -> &str {
+        s(&self.raw, &["login", "totp"])
+    }
+    pub fn uris(&self) -> Vec<&str> {
+        self.raw["login"]["uris"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|u| u["uri"].as_str()).collect())
+            .unwrap_or_default()
+    }
+
+    /// One short line shown under the name in the list.
+    pub fn summary(&self) -> String {
+        match self.kind() {
+            LOGIN => self.username().to_string(),
+            CARD => {
+                let n = s(&self.raw, &["card", "number"]);
+                let tail: String = n.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+                let brand = s(&self.raw, &["card", "brand"]);
+                match (brand.is_empty(), tail.is_empty()) {
+                    (_, true) => brand.to_string(),
+                    (true, false) => format!("•••• {tail}"),
+                    (false, false) => format!("{brand} •••• {tail}"),
+                }
+            }
+            IDENTITY => {
+                let i = &self.raw["identity"];
+                format!(
+                    "{} {}",
+                    i["firstName"].as_str().unwrap_or(""),
+                    i["lastName"].as_str().unwrap_or("")
+                )
+                .trim()
+                .to_string()
+            }
+            SSH => s(&self.raw, &["sshKey", "keyFingerprint"]).to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// Case-insensitive match on name, username, URIs and notes.
+pub fn matches(item: &Item, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let hay = |t: &str| t.to_lowercase().contains(&q);
+    hay(item.name())
+        || hay(item.username())
+        || hay(item.notes())
+        || item.uris().iter().any(|u| hay(u))
+}
+
+pub fn parse_items(v: &Value) -> Vec<Item> {
+    let mut out: Vec<Item> = v
+        .as_array()
+        .map(|a| a.iter().cloned().map(|raw| Item { raw }).collect())
+        .unwrap_or_default();
+    out.sort_by_key(|a| a.name().to_lowercase());
+    out
+}
+
+pub fn parse_folders(v: &Value) -> Vec<Folder> {
+    let mut out: Vec<Folder> = v
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| {
+                    Some(Folder {
+                        id: f["id"].as_str()?.to_string(),
+                        name: f["name"].as_str().unwrap_or("").to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+/// A blank item of the given type, shaped like Bitwarden's templates.
+pub fn blank(kind: u8) -> Value {
+    let mut v = json!({
+        "organizationId": null, "collectionIds": null, "folderId": null,
+        "type": kind, "name": "", "notes": null, "favorite": false,
+        "fields": [], "reprompt": 0
+    });
+    match kind {
+        LOGIN => v["login"] = json!({"uris": [], "username": null, "password": null, "totp": null}),
+        NOTE => v["secureNote"] = json!({"type": 0}),
+        CARD => {
+            v["card"] = json!({"cardholderName": null, "brand": null, "number": null,
+                "expMonth": null, "expYear": null, "code": null})
+        }
+        IDENTITY => {
+            v["identity"] = json!({"title": null, "firstName": null, "middleName": null,
+                "lastName": null, "address1": null, "address2": null, "address3": null,
+                "city": null, "state": null, "postalCode": null, "country": null,
+                "company": null, "email": null, "phone": null, "ssn": null, "username": null,
+                "passportNumber": null, "licenseNumber": null})
+        }
+        _ => {}
+    }
+    v
+}
+
+/// One row in the details pane.
+#[derive(Clone, Debug)]
+pub struct Detail {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    pub secret: bool,
+    pub copy: Option<String>,
+}
+
+fn push(rows: &mut Vec<Detail>, key: &str, label: &str, value: &str, secret: bool) {
+    if value.is_empty() {
+        return;
+    }
+    rows.push(Detail {
+        key: key.into(),
+        label: label.into(),
+        value: value.into(),
+        secret,
+        copy: Some(value.into()),
+    });
+}
+
+fn match_name(m: &Value) -> &'static str {
+    match m.as_u64() {
+        Some(0) => "base domain",
+        Some(1) => "host",
+        Some(2) => "starts with",
+        Some(3) => "exact",
+        Some(4) => "regex",
+        Some(5) => "never",
+        _ => "default",
+    }
+}
+
+pub fn date(v: &Value) -> String {
+    v.as_str()
+        .map(|d| d.replace('T', " ").chars().take(16).collect())
+        .unwrap_or_default()
+}
+
+/// Every field of an item as detail rows. `totp` is the live code and seconds left, if any.
+pub fn details(item: &Item, totp: Option<Result<(String, u64), String>>, folder: &str) -> Vec<Detail> {
+    let r = &item.raw;
+    let mut rows = Vec::new();
+    macro_rules! p {
+        ($k:expr, $l:expr, $v:expr, $sec:expr) => {
+            push(&mut rows, $k, $l, $v, $sec)
+        };
+    }
+    p!("type", "Type", type_name(item.kind()), false);
+    p!("folder", "Folder", folder, false);
+    match item.kind() {
+        LOGIN => {
+            p!("username", "Username", item.username(), false);
+            p!("password", "Password", item.password(), true);
+        }
+        CARD => {
+            let c = &r["card"];
+            let g = |k: &str| c[k].as_str().unwrap_or("").to_string();
+            p!("holder", "Cardholder", &g("cardholderName"), false);
+            p!("brand", "Brand", &g("brand"), false);
+            p!("number", "Number", &g("number"), true);
+            let exp = match (g("expMonth"), g("expYear")) {
+                (m, y) if m.is_empty() && y.is_empty() => String::new(),
+                (m, y) => format!("{m}/{y}"),
+            };
+            p!("expiry", "Expires", &exp, false);
+            p!("code", "Security code", &g("code"), true);
+        }
+        IDENTITY => {
+            let i = &r["identity"];
+            let g = |k: &str| i[k].as_str().unwrap_or("").to_string();
+            let full = [g("title"), g("firstName"), g("middleName"), g("lastName")]
+                .iter()
+                .filter(|x| !x.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            p!("fullname", "Name", &full, false);
+            p!("id.username", "Username", &g("username"), false);
+            p!("company", "Company", &g("company"), false);
+            p!("email", "Email", &g("email"), false);
+            p!("phone", "Phone", &g("phone"), false);
+            let addr = [g("address1"), g("address2"), g("address3")]
+                .iter()
+                .filter(|x| !x.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            p!("address", "Address", &addr, false);
+            let city = [g("city"), g("state"), g("postalCode"), g("country")]
+                .iter()
+                .filter(|x| !x.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            p!("city", "City", &city, false);
+            p!("ssn", "Social security", &g("ssn"), true);
+            p!("passport", "Passport", &g("passportNumber"), true);
+            p!("license", "License", &g("licenseNumber"), true);
+        }
+        SSH => {
+            let k = &r["sshKey"];
+            let g = |n: &str| k[n].as_str().unwrap_or("").to_string();
+            p!("pub", "Public key", &g("publicKey"), false);
+            p!("priv", "Private key", &g("privateKey"), true);
+            p!("fp", "Fingerprint", &g("keyFingerprint"), false);
+        }
+        _ => {}
+    }
+    if item.kind() == LOGIN {
+        if !item.totp().is_empty() {
+            match totp {
+                Some(Ok((code, left))) => rows.push(Detail {
+                    key: "totp".into(),
+                    label: "One-time code".into(),
+                    value: format!("{} {}  {left:>2}s", &code[..code.len() / 2], &code[code.len() / 2..]),
+                    secret: false,
+                    copy: Some(code),
+                }),
+                Some(Err(e)) => rows.push(Detail {
+                    key: "totp".into(),
+                    label: "One-time code".into(),
+                    value: e,
+                    secret: false,
+                    copy: None,
+                }),
+                None => {}
+            }
+        }
+        if let Some(uris) = r["login"]["uris"].as_array() {
+            for (n, u) in uris.iter().enumerate() {
+                let uri = u["uri"].as_str().unwrap_or("");
+                if uri.is_empty() {
+                    continue;
+                }
+                rows.push(Detail {
+                    key: format!("uri.{n}"),
+                    label: if n == 0 { "Website".into() } else { format!("Website {}", n + 1) },
+                    value: format!("{uri}  [{}]", match_name(&u["match"])),
+                    secret: false,
+                    copy: Some(uri.into()),
+                });
+            }
+        }
+    }
+    if let Some(fields) = r["fields"].as_array() {
+        for (n, f) in fields.iter().enumerate() {
+            let name = f["name"].as_str().unwrap_or("");
+            let val = f["value"].as_str().unwrap_or("");
+            let (label, value, secret, copy) = match f["type"].as_u64().unwrap_or(0) {
+                1 => (name.to_string(), val.to_string(), true, Some(val.to_string())),
+                2 => (
+                    name.to_string(),
+                    if val == "true" { "[x] yes".into() } else { "[ ] no".into() },
+                    false,
+                    None,
+                ),
+                3 => (name.to_string(), "(linked to another field)".into(), false, None),
+                _ => (name.to_string(), val.to_string(), false, Some(val.to_string())),
+            };
+            rows.push(Detail { key: format!("cf.{n}"), label: format!("{label} (custom)"), value, secret, copy });
+        }
+    }
+    p!("notes", "Notes", item.notes(), false);
+    if let Some(h) = r["passwordHistory"].as_array() {
+        for (n, e) in h.iter().enumerate() {
+            let pw = e["password"].as_str().unwrap_or("");
+            rows.push(Detail {
+                key: format!("hist.{n}"),
+                label: format!("Old password {}", date(&e["lastUsedDate"])),
+                value: pw.into(),
+                secret: true,
+                copy: Some(pw.into()),
+            });
+        }
+    }
+    p!("created", "Created", &date(&r["creationDate"]), false);
+    p!("modified", "Modified", &date(&r["revisionDate"]), false);
+    p!("deleted", "Deleted", &date(&r["deletedDate"]), false);
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login() -> Item {
+        Item {
+            raw: json!({"id": "1", "type": 1, "name": "Demo Bank", "notes": "remember the cat",
+                "login": {"username": "ann@example.com", "password": "pw",
+                    "uris": [{"uri": "https://bank.example.com", "match": null}]},
+                "x-unknown": {"keep": true}}),
+        }
+    }
+
+    #[test]
+    fn search_covers_name_user_uri_notes() {
+        let i = login();
+        for q in ["demo", "ANN@", "bank.example", "the cat", "  "] {
+            assert!(matches(&i, q), "{q}");
+        }
+        assert!(!matches(&i, "zzz"));
+    }
+
+    #[test]
+    fn summaries_per_type() {
+        assert_eq!(login().summary(), "ann@example.com");
+        let card = Item { raw: json!({"type": 3, "card": {"brand": "Visa", "number": "4111111111111111"}}) };
+        assert_eq!(card.summary(), "Visa •••• 1111");
+        let ident = Item { raw: json!({"type": 4, "identity": {"firstName": "Demo", "lastName": "Person"}}) };
+        assert_eq!(ident.summary(), "Demo Person");
+    }
+
+    #[test]
+    fn blank_items_have_their_section() {
+        for (t, k) in [(1, "login"), (2, "secureNote"), (3, "card"), (4, "identity")] {
+            assert!(blank(t).get(k).is_some());
+        }
+    }
+
+    #[test]
+    fn details_mask_flags_and_totp() {
+        let rows = details(&login(), None, "Banking");
+        let pw = rows.iter().find(|r| r.key == "password").unwrap();
+        assert!(pw.secret);
+        assert!(rows.iter().any(|r| r.key == "uri.0" && r.value.contains("default")));
+        assert!(rows.iter().any(|r| r.key == "folder" && r.value == "Banking"));
+    }
+}

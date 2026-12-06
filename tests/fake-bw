@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""A fake `bw` for Coffret's tests and demos. All data is obviously fake.
+
+State lives in $FAKE_BW_DIR (default: $TMPDIR/coffret-fake-bw). Master password:
+$FAKE_BW_PASSWORD (default "demo"). Knobs:
+  FAKE_BW_STATUS=unauthenticated   report that nobody is logged in
+  FAKE_BW_FAIL=<cmd>               make that command fail (e.g. sync, list, create)
+  FAKE_BW_DELAY=<seconds>          sleep before answering
+"""
+import base64, json, os, sys, time, uuid, random, tempfile
+
+STATE_DIR = os.environ.get("FAKE_BW_DIR") or os.path.join(tempfile.gettempdir(), "coffret-fake-bw")
+STATE = os.path.join(STATE_DIR, "vault.json")
+NOW = lambda: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+
+
+def die(msg, code=1):
+    sys.stderr.write(msg + "\n")
+    sys.exit(code)
+
+
+def item(kind, name, **kw):
+    base = {
+        "object": "item", "id": str(uuid.uuid4()), "organizationId": None, "folderId": None,
+        "type": kind, "reprompt": 0, "name": name, "notes": None, "favorite": False,
+        "collectionIds": None, "revisionDate": "2026-11-20T10:00:00.000Z",
+        "creationDate": "2026-10-01T09:30:00.000Z", "deletedDate": None, "x-unknown": {"keep": "me"},
+    }
+    base.update(kw)
+    return base
+
+
+def seed():
+    f_bank, f_work = str(uuid.uuid4()), str(uuid.uuid4())
+    items = [
+        item(1, "Demo Bank", folderId=f_bank, favorite=True, notes="Demo notes\nsecond line",
+             login={"username": "demo.user@example.com", "password": "correct-horse-1",
+                    "totp": "JBSWY3DPEHPK3PXP", "passwordRevisionDate": None,
+                    "uris": [{"match": None, "uri": "https://bank.example.com/login"},
+                             {"match": 1, "uri": "https://www.example.com"}]},
+             fields=[{"name": "Security question", "value": "blue", "type": 1, "linkedId": None},
+                     {"name": "Customer id", "value": "12345", "type": 0, "linkedId": None},
+                     {"name": "Trusted", "value": "true", "type": 2, "linkedId": None}],
+             passwordHistory=[{"lastUsedDate": "2026-09-01T00:00:00.000Z", "password": "old-pass-0"}]),
+        item(1, "Example Mail", folderId=f_work,
+             login={"username": "someone@example.com", "password": "mail-secret-2", "totp": None,
+                    "uris": [{"match": None, "uri": "https://mail.example.com"}]}),
+        item(1, "Demo Forum", login={"username": "forum_user", "password": "forum-pw-3", "totp": None,
+                                     "uris": [{"match": None, "uri": "https://forum.example.org"}]}),
+        item(2, "Demo Note", notes="This is a demo secure note.\nNothing real here.", secureNote={"type": 0}),
+        item(3, "Demo Visa", folderId=f_bank,
+             card={"cardholderName": "Demo Person", "brand": "Visa", "number": "4111111111111111",
+                   "expMonth": "12", "expYear": "2031", "code": "123"}),
+        item(4, "Demo Identity",
+             identity={"title": "Dr", "firstName": "Demo", "middleName": None, "lastName": "Person",
+                       "address1": "1 Example Street", "address2": None, "address3": None,
+                       "city": "Exampleville", "state": "EX", "postalCode": "00000", "country": "BR",
+                       "company": "Example Corp", "email": "demo.person@example.com",
+                       "phone": "+55 00 00000-0000", "ssn": "000-00-0000", "username": "demop",
+                       "passportNumber": "XX000000", "licenseNumber": "L0000000"}),
+        item(5, "Demo SSH key", sshKey={"publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoDemoDemo demo@example.com",
+                                        "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nDEMO\n-----END OPENSSH PRIVATE KEY-----",
+                                        "keyFingerprint": "SHA256:DemoDemoDemoDemoDemoDemoDemoDemoDemoDemo"}),
+        item(1, "Old Demo Site", deletedDate="2026-11-30T12:00:00.000Z",
+             login={"username": "gone", "password": "gone-pw", "totp": None, "uris": []}),
+    ]
+    return {"items": items, "folders": [{"object": "folder", "id": f_bank, "name": "Banking"},
+                                        {"object": "folder", "id": f_work, "name": "Work"}],
+            "session": None, "lastSync": None}
+
+
+def load():
+    if not os.path.exists(STATE):
+        os.makedirs(STATE_DIR, exist_ok=True)
+        save(seed())
+    with open(STATE) as fh:
+        return json.load(fh)
+
+
+def save(v):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(STATE, "w") as fh:
+        json.dump(v, fh, indent=1)
+
+
+def out(obj):
+    print(json.dumps(obj))
+
+
+def main():
+    args = sys.argv[1:]
+    delay = float(os.environ.get("FAKE_BW_DELAY", "0") or 0)
+    if delay:
+        time.sleep(delay)
+    session = os.environ.get("BW_SESSION")
+    pos, opts, i = [], {}, 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--session",):
+            session = args[i + 1]; i += 2; continue
+        if a in ("--passwordenv", "--length", "--words", "--separator", "--search", "--folderid"):
+            opts[a] = args[i + 1]; i += 2; continue
+        if a.startswith("-"):
+            opts[a] = True; i += 1; continue
+        pos.append(a); i += 1
+    if not pos:
+        die("fake bw: no command")
+    cmd = pos[0]
+    if os.environ.get("FAKE_BW_FAIL") == cmd:
+        die("fake bw: simulated failure of " + cmd)
+    if cmd == "--version" or "--version" in opts:
+        print("0.0.0-fake"); return
+    v = load()
+    if cmd == "status":
+        st = os.environ.get("FAKE_BW_STATUS")
+        if not st:
+            st = "unlocked" if (session and session == v["session"]) else "locked"
+        out({"serverUrl": "https://vault.example.com", "lastSync": v["lastSync"],
+             "userEmail": "demo@example.com", "userId": "demo", "status": st})
+        return
+    if cmd == "unlock":
+        env = opts.get("--passwordenv")
+        pw = os.environ.get(env) if env else None
+        if pw is None:
+            die("fake bw: password required (use --passwordenv)")
+        if pw != os.environ.get("FAKE_BW_PASSWORD", "demo"):
+            die("Invalid master password.")
+        v["session"] = "fake" + base64.b64encode(os.urandom(24)).decode()
+        save(v)
+        print(v["session"] if "--raw" in opts else "unlocked")
+        return
+    if cmd == "generate":
+        if "-p" in opts or "--passphrase" in opts:
+            words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"]
+            n = int(opts.get("--words", 3)); sep = opts.get("--separator", "-")
+            print(sep.join(random.choice(words) for _ in range(n))); return
+        n = int(opts.get("--length", 14))
+        pool = ""
+        for flag, chars in (("-l", "abcdefghijkmnopqrstuvwxyz"), ("-u", "ABCDEFGHJKLMNPQRSTUVWXYZ"),
+                            ("-n", "23456789"), ("-s", "!@#$%^&*")):
+            if flag in opts: pool += chars
+        if not pool and not any(k in opts for k in ("-l", "-u", "-n", "-s")):
+            pool = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        print("".join(random.choice(pool) for _ in range(n))); return
+    if cmd == "get" and len(pos) > 1 and pos[1] == "template":
+        out({"object": "template", "template": {}}); return
+    # Everything below needs an unlocked vault.
+    if not session or session != v["session"]:
+        die("Vault is locked.")
+    if cmd == "sync":
+        v["lastSync"] = NOW(); save(v); print("Syncing complete."); return
+    if cmd == "list" and pos[1] == "items":
+        trash = "--trash" in opts
+        out([x for x in v["items"] if bool(x["deletedDate"]) == trash]); return
+    if cmd == "list" and pos[1] == "folders":
+        out(v["folders"]); return
+    if cmd == "get" and pos[1] == "totp":
+        print("123456"); return
+    if cmd == "create" and pos[1] in ("item", "folder"):
+        try:
+            obj = json.loads(base64.b64decode(pos[2]))
+        except Exception:
+            die("Error: invalid input (bad base64 or JSON).")
+        obj["id"] = str(uuid.uuid4())
+        if pos[1] == "item":
+            obj.update({"object": "item", "revisionDate": NOW(), "creationDate": NOW(), "deletedDate": None})
+            v["items"].append(obj)
+        else:
+            obj["object"] = "folder"; v["folders"].append(obj)
+        save(v); out(obj); return
+    if cmd == "edit" and pos[1] in ("item", "folder"):
+        try:
+            obj = json.loads(base64.b64decode(pos[3]))
+        except Exception:
+            die("Error: invalid input (bad base64 or JSON).")
+        coll = v["items" if pos[1] == "item" else "folders"]
+        for n, x in enumerate(coll):
+            if x["id"] == pos[2]:
+                obj["id"] = pos[2]
+                if pos[1] == "item": obj["revisionDate"] = NOW()
+                coll[n] = obj; save(v); out(obj); return
+        die("Not found.")
+    if cmd == "delete" and pos[1] in ("item", "folder"):
+        if pos[1] == "folder":
+            v["folders"] = [f for f in v["folders"] if f["id"] != pos[2]]
+            for x in v["items"]:
+                if x["folderId"] == pos[2]: x["folderId"] = None
+        elif "--permanent" in opts:
+            v["items"] = [x for x in v["items"] if x["id"] != pos[2]]
+        else:
+            for x in v["items"]:
+                if x["id"] == pos[2]: x["deletedDate"] = NOW()
+        save(v); return
+    if cmd == "restore" and pos[1] == "item":
+        for x in v["items"]:
+            if x["id"] == pos[2]: x["deletedDate"] = None
+        save(v); out({"object": "item", "id": pos[2]}); return
+    die("fake bw: unsupported command: " + " ".join(pos))
+
+
+main()
