@@ -1,6 +1,7 @@
 mod app;
 mod bw;
 mod clip;
+mod form;
 mod input;
 mod model;
 mod totp;

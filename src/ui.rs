@@ -1,6 +1,7 @@
 //! Drawing. ANSI colours only, so the terminal's theme decides the real colours.
 
-use crate::app::{App, Focus, Hit, NoticeKind, Screen};
+use crate::app::{App, Focus, Hit, NoticeKind, Overlay, Screen};
+use crate::form::Kind;
 use crate::model;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
@@ -90,6 +91,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Lock => draw_lock(f, app, body),
         Screen::Main => draw_main(f, app, body),
     }
+    if matches!(app.screen, Screen::Main) {
+        draw_overlay(f, app, body);
+    }
     notice_line(app, f, notice);
     let items: Vec<(&str, &str, KeyCode, KeyModifiers)> = match app.screen {
         Screen::Lock => vec![
@@ -114,7 +118,199 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         ],
         Screen::Checking => vec![("q", "quit", KeyCode::Char('q'), KeyModifiers::NONE)],
     };
+    let ov_items = overlay_keys(app);
+    let items = ov_items.unwrap_or(items);
     key_bar(app, f, keys, &items);
+}
+
+type KeyItems = Vec<(&'static str, &'static str, KeyCode, KeyModifiers)>;
+
+fn overlay_keys(app: &App) -> Option<KeyItems> {
+    let ctrl = KeyModifiers::CONTROL;
+    let none = KeyModifiers::NONE;
+    Some(match app.overlay.as_ref()? {
+        Overlay::Form(f) => {
+            let mut v: KeyItems = vec![
+                ("^S", "save", KeyCode::Char('s'), ctrl),
+                ("Esc", "cancel", KeyCode::Esc, none),
+                ("Tab", "next", KeyCode::Tab, none),
+                ("^G", "generate", KeyCode::Char('g'), ctrl),
+                ("^R", "reveal", KeyCode::Char('r'), ctrl),
+            ];
+            if f.kind == crate::model::LOGIN {
+                v.push(("^N", "add url", KeyCode::Char('n'), ctrl));
+            }
+            v.push(("^F", "add field", KeyCode::Char('f'), ctrl));
+            v.push(("^D", "remove", KeyCode::Char('d'), ctrl));
+            v
+        }
+        Overlay::Confirm(c) if c.word.is_some() => vec![
+            ("Enter", "confirm", KeyCode::Enter, none),
+            ("Esc", "cancel", KeyCode::Esc, none),
+        ],
+        Overlay::Confirm(_) => vec![
+            ("y", "yes", KeyCode::Char('y'), none),
+            ("n", "no", KeyCode::Char('n'), none),
+        ],
+        Overlay::Chooser(_) => vec![
+            ("↑↓", "move", KeyCode::Down, none),
+            ("Enter", "choose", KeyCode::Enter, none),
+            ("Esc", "cancel", KeyCode::Esc, none),
+        ],
+        Overlay::Prompt(_) => vec![
+            ("Enter", "ok", KeyCode::Enter, none),
+            ("Esc", "cancel", KeyCode::Esc, none),
+        ],
+        Overlay::Help => vec![("Esc", "close", KeyCode::Esc, none)],
+    })
+}
+
+/// A window of `text` that keeps the cursor visible, and the cursor column in it.
+fn window(text: &str, cur: usize, w: usize) -> (String, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let start = (cur + 1).saturating_sub(w);
+    let shown: String = chars.iter().skip(start).take(w).collect();
+    (shown, cur - start)
+}
+
+fn draw_overlay(f: &mut Frame, app: &mut App, area: Rect) {
+    let Some(ov) = app.overlay.take() else { return };
+    match &ov {
+        Overlay::Form(form) => draw_form(f, app, area, form),
+        Overlay::Chooser(c) => {
+            let r = centered(area, 36, c.opts.len() as u16 + 2);
+            f.render_widget(Clear, r);
+            let blk = block(&c.title, true);
+            let inner = blk.inner(r);
+            f.render_widget(blk, r);
+            for (i, o) in c.opts.iter().enumerate().take(inner.height as usize) {
+                let rr = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+                let st = if i == c.sel { selected() } else { Style::default() };
+                f.render_widget(Paragraph::new(format!("{}{}", if i == c.sel { "▌ " } else { "  " }, o)).style(st), rr);
+                app.hits.push((rr, Hit::ChooseRow(i)));
+            }
+        }
+        Overlay::Confirm(c) => {
+            let mut lines: Vec<Line> = c.lines.iter().map(|l| Line::raw(l.clone())).collect();
+            lines.push(Line::raw(""));
+            if let Some(w) = c.word {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("Type {w} to confirm: "), muted()),
+                    Span::raw(format!("{}▏", c.typed.text)),
+                ]));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::styled("y", accent()),
+                    Span::styled(" yes   ", muted()),
+                    Span::styled("n", accent()),
+                    Span::styled(" no", muted()),
+                ]));
+            }
+            let w = 64.min(area.width);
+            let r = centered(area, w, lines.len() as u16 + 2);
+            f.render_widget(Clear, r);
+            let color = if c.word.is_some() { Color::Red } else { Color::Yellow };
+            let blk = Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(color))
+                .title(Span::styled(format!(" ⚠ {} ", c.title), Style::default().fg(color).add_modifier(Modifier::BOLD)));
+            f.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).block(blk), r);
+        }
+        Overlay::Prompt(p) => {
+            let r = centered(area, 50, 3);
+            f.render_widget(Clear, r);
+            f.render_widget(
+                Paragraph::new(format!("{}▏", p.input.text)).block(block(&p.title, true)),
+                r,
+            );
+        }
+        Overlay::Help => draw_help(f, area),
+    }
+    app.overlay = Some(ov);
+}
+
+fn draw_form(f: &mut Frame, app: &mut App, area: Rect, form: &crate::form::Form) {
+    let r = centered(area, 82.min(area.width), area.height);
+    f.render_widget(Clear, r);
+    let blk = block(&format!("✎ {}", form.title), true);
+    let inner = blk.inner(r);
+    f.render_widget(blk, r);
+    let rows_h = inner.height.saturating_sub(2) as usize;
+    let off = {
+        // Keep the focused row visible without changing the form's own state (draw is read-only).
+        follow(form.focus, form.off, rows_h)
+    };
+    let label_w = 22usize;
+    let val_w = (inner.width as usize).saturating_sub(label_w + 3).max(8);
+    for (n, row) in form.rows.iter().enumerate().skip(off).take(rows_h) {
+        let y = inner.y + (n - off) as u16;
+        let rr = Rect::new(inner.x, y, inner.width, 1);
+        if row.kind == Kind::Header {
+            let t = format!("── {} {}", row.label, "─".repeat((inner.width as usize).saturating_sub(row.label.chars().count() + 4)));
+            f.render_widget(Paragraph::new(t).style(muted()), rr);
+            continue;
+        }
+        let focused = n == form.focus;
+        let label = pad(&row.label, label_w);
+        let value: Vec<Span> = match row.kind {
+            Kind::Bool => vec![Span::raw(if row.sel == 1 { "[x]" } else { "[ ]" })],
+            Kind::Choice => vec![Span::raw(format!("‹ {} ›", row.opts[row.sel].0))],
+            _ => {
+                let t = row.input.text.replace('\n', "⏎");
+                let t = if row.kind == Kind::Secret && !row.revealed { "•".repeat(row.input.len()) } else { t };
+                if focused {
+                    let (w, c) = window(&t, row.input.cur.min(t.chars().count()), val_w - 1);
+                    let before: String = w.chars().take(c).collect();
+                    let after: String = w.chars().skip(c).collect();
+                    vec![Span::raw(before), Span::styled("▏", accent()), Span::raw(after)]
+                } else {
+                    vec![Span::raw(clip_to(&t, val_w))]
+                }
+            }
+        };
+        let mut spans = vec![
+            Span::styled(if focused { "▌" } else { " " }, accent()),
+            Span::styled(label, if focused { accent() } else { muted() }),
+            Span::raw(" "),
+        ];
+        spans.extend(value);
+        f.render_widget(Paragraph::new(Line::from(spans)), rr);
+        app.hits.push((rr, Hit::FormRow(n)));
+    }
+    // Buttons.
+    let y = inner.y + inner.height.saturating_sub(1);
+    let mut x = inner.x + 1;
+    let ctrl = KeyModifiers::CONTROL;
+    let buttons: Vec<(&str, KeyCode, KeyModifiers, Color)> = vec![
+        ("✓ Save ^S", KeyCode::Char('s'), ctrl, Color::Green),
+        ("✗ Cancel Esc", KeyCode::Esc, KeyModifiers::NONE, Color::Red),
+        ("+ URL ^N", KeyCode::Char('n'), ctrl, Color::Cyan),
+        ("+ Field ^F", KeyCode::Char('f'), ctrl, Color::Cyan),
+        ("⚄ Generate ^G", KeyCode::Char('g'), ctrl, Color::Cyan),
+    ];
+    for (label, code, mods, color) in buttons {
+        if label.contains("URL") && form.kind != crate::model::LOGIN {
+            continue;
+        }
+        let w = label.chars().count() as u16 + 2;
+        if x + w > inner.x + inner.width {
+            break;
+        }
+        let rr = Rect::new(x, y, w, 1);
+        f.render_widget(Paragraph::new(format!(" {label} ")).style(Style::default().fg(color)), rr);
+        app.hits.push((rr, Hit::Key(code, mods)));
+        x += w + 1;
+    }
+    if form.saving {
+        f.render_widget(Paragraph::new("saving…").style(muted()), Rect::new(inner.x + inner.width.saturating_sub(10), y, 9, 1));
+    }
+}
+
+fn draw_help(f: &mut Frame, area: Rect) {
+    let text = "";
+    let r = centered(area, 70, 10);
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(text).block(block("Help", true)), r);
 }
 
 fn draw_message(f: &mut Frame, area: Rect, title: &str, text: &str, _err: bool) {

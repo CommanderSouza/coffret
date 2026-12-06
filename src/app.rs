@@ -1,6 +1,7 @@
 //! Application state, background jobs and input handling.
 
-use crate::bw::Bw;
+use crate::bw::{Bw, GenOpts};
+use crate::form::{Form, FormAction, Kind};
 use crate::input::Input;
 use crate::model::{self, Folder, Item};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -26,6 +27,9 @@ pub enum Tag {
     Unlock,
     Load,
     Sync,
+    /// A write; on success the vault is reloaded and the result is the new data.
+    Write,
+    Gen,
 }
 
 pub struct Msg {
@@ -50,6 +54,58 @@ pub enum Hit {
     Detail(usize),
     Copy(usize),
     Reveal(usize),
+    FormRow(usize),
+    ChooseRow(usize),
+}
+
+pub enum Act {
+    /// Return to the form being edited (the user answered no).
+    Discard(Box<Form>),
+    Trash(String),
+    Purge(String),
+    DeleteFolder(String),
+}
+
+pub struct Confirm {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub act: Act,
+    /// When set, the user must type this word to go through.
+    pub word: Option<&'static str>,
+    pub typed: Input,
+}
+
+pub enum ChooseFor {
+    NewType,
+    /// Move this item to the chosen folder.
+    MoveTo(String),
+}
+
+pub struct Chooser {
+    pub title: String,
+    pub opts: Vec<String>,
+    pub ids: Vec<Option<String>>,
+    pub sel: usize,
+    pub purpose: ChooseFor,
+}
+
+pub enum PromptFor {
+    NewFolder,
+    RenameFolder(String),
+}
+
+pub struct Prompt {
+    pub title: String,
+    pub input: Input,
+    pub purpose: PromptFor,
+}
+
+pub enum Overlay {
+    Form(Box<Form>),
+    Confirm(Confirm),
+    Chooser(Chooser),
+    Prompt(Prompt),
+    Help,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -113,6 +169,9 @@ pub struct App {
     pub filtering: bool,
     /// Revealed hidden fields, as "item id:field key".
     pub revealed: HashSet<String>,
+    pub overlay: Option<Overlay>,
+    pub gen_opts: GenOpts,
+    write_ok: String,
 }
 
 fn now_hhmm() -> String {
@@ -190,6 +249,9 @@ impl App {
             filter: Input::default(),
             filtering: false,
             revealed: HashSet::new(),
+            overlay: None,
+            gen_opts: GenOpts::default(),
+            write_ok: String::new(),
         };
         app.check_status();
         app
@@ -260,6 +322,7 @@ impl App {
         self.folders.clear();
         self.password = Input::default();
         self.revealed.clear();
+        self.overlay = None;
         self.filter = Input::default();
         self.filtering = false;
         self.screen = Screen::Lock;
@@ -317,6 +380,32 @@ impl App {
                     self.notify("Synced", NoticeKind::Ok);
                 }
             }
+            (Tag::Write, Ok(out)) => {
+                let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+                self.apply_data(&v);
+                self.clamp_selection();
+                self.item_changed();
+                self.overlay = None;
+                let ok = std::mem::take(&mut self.write_ok);
+                self.notify(ok, NoticeKind::Ok);
+            }
+            (Tag::Write, Err(e)) => {
+                if let Some(Overlay::Form(f)) = &mut self.overlay {
+                    f.saving = false;
+                }
+                self.notify(format!("Failed: {e}"), NoticeKind::Error);
+            }
+            (Tag::Gen, Ok(pw)) => {
+                if let Some(Overlay::Form(f)) = &mut self.overlay {
+                    let r = &f.rows[f.focus];
+                    if r.kind == Kind::Secret {
+                        let key = r.key.clone();
+                        f.set_text(&key, &pw);
+                        f.rows[f.focus].revealed = true;
+                    }
+                }
+            }
+            (Tag::Gen, Err(e)) => self.notify(format!("Generator failed: {e}"), NoticeKind::Error),
             (Tag::Load, Err(e)) => self.notify(format!("Load failed: {e}"), NoticeKind::Error),
             (Tag::Sync, Err(e)) => self.notify(format!("Sync failed: {e}"), NoticeKind::Error),
         }
@@ -363,9 +452,182 @@ impl App {
                     }
                 }
             },
-            Screen::Main => self.main_key(k),
+            Screen::Main => {
+                if self.overlay.is_some() {
+                    self.overlay_key(k);
+                } else {
+                    self.main_key(k);
+                }
+            }
         }
     }
+
+    /// Run a write against bw, then reload the vault. The overlay closes on success.
+    pub fn write<F>(&mut self, busy: &str, ok: &str, f: F)
+    where
+        F: FnOnce(&Bw, &str) -> Result<(), String> + Send + 'static,
+    {
+        let Some(sess) = self.session_str() else { return };
+        self.write_ok = ok.to_string();
+        self.spawn(Tag::Write, busy, move |bw| {
+            f(bw, &sess)?;
+            bw.load_all(&sess).map(|v| v.to_string())
+        });
+    }
+
+    fn open_add(&mut self) {
+        self.overlay = Some(Overlay::Chooser(Chooser {
+            title: "New item".into(),
+            opts: ["Login", "Secure note", "Card", "Identity"].iter().map(|s| s.to_string()).collect(),
+            ids: vec![None; 4],
+            sel: 0,
+            purpose: ChooseFor::NewType,
+        }));
+    }
+
+    fn open_edit(&mut self) {
+        if self.in_trash() {
+            self.notify("Restore the item (R) before editing it", NoticeKind::Warn);
+            return;
+        }
+        let Some(item) = self.selected() else { return };
+        if item.kind() == model::SSH {
+            self.notify("SSH keys cannot be edited here", NoticeKind::Warn);
+            return;
+        }
+        let f = Form::new(item.kind(), item.raw.clone(), &self.folders, Some(item.id().to_string()));
+        self.overlay = Some(Overlay::Form(Box::new(f)));
+    }
+
+    fn save_form(&mut self, f: &mut Form) {
+        let v = f.to_value();
+        if v["name"].as_str().unwrap_or("").trim().is_empty() {
+            self.notify("The name cannot be empty", NoticeKind::Warn);
+            return;
+        }
+        f.saving = true;
+        match f.edit_id.clone() {
+            Some(id) => self.write("Saving", "Saved", move |bw, s| bw.edit_item(s, &id, &v)),
+            None => self.write("Saving", "Added", move |bw, s| bw.create_item(s, &v)),
+        }
+    }
+
+    fn overlay_key(&mut self, k: KeyEvent) {
+        let Some(ov) = self.overlay.take() else { return };
+        match ov {
+            Overlay::Form(mut f) => {
+                if f.saving {
+                    self.overlay = Some(Overlay::Form(f));
+                    return;
+                }
+                match f.key(k) {
+                    FormAction::None => {}
+                    FormAction::Save => self.save_form(&mut f),
+                    FormAction::Generate => {
+                        if f.rows[f.focus].kind == Kind::Secret {
+                            let o = self.gen_opts.clone();
+                            let sess = self.session_str();
+                            self.spawn(Tag::Gen, "Generating", move |bw| bw.generate(sess.as_deref(), &o));
+                        } else {
+                            self.notify("Focus a password field first", NoticeKind::Warn);
+                        }
+                    }
+                    FormAction::Cancel => {
+                        if f.dirty {
+                            self.overlay = Some(Overlay::Confirm(Confirm {
+                                title: "Discard changes?".into(),
+                                lines: vec!["You changed this item and have not saved it.".into()],
+                                act: Act::Discard(f),
+                                word: None,
+                                typed: Input::default(),
+                            }));
+                            return;
+                        }
+                        return;
+                    }
+                }
+                // The write may have replaced the overlay slot already; only restore if empty.
+                if self.overlay.is_none() {
+                    self.overlay = Some(Overlay::Form(f));
+                }
+            }
+            Overlay::Confirm(mut c) => {
+                let yes = match (&c.word, k.code) {
+                    (Some(w), KeyCode::Enter) => c.typed.text.trim().eq_ignore_ascii_case(w),
+                    (Some(_), _) => {
+                        if k.code == KeyCode::Esc {
+                            return;
+                        }
+                        c.typed.key(k);
+                        self.overlay = Some(Overlay::Confirm(c));
+                        return;
+                    }
+                    (None, KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter) => true,
+                    _ => false,
+                };
+                let no = matches!(k.code, KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N'));
+                if yes {
+                    self.run_act(c.act);
+                } else if no || c.word.is_none() {
+                    if let Act::Discard(f) = c.act {
+                        self.overlay = Some(Overlay::Form(f));
+                    }
+                } else {
+                    self.overlay = Some(Overlay::Confirm(c));
+                }
+            }
+            Overlay::Chooser(mut c) => match k.code {
+                KeyCode::Esc => {}
+                KeyCode::Up | KeyCode::Char('k') => {
+                    c.sel = c.sel.saturating_sub(1);
+                    self.overlay = Some(Overlay::Chooser(c));
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    c.sel = (c.sel + 1).min(c.opts.len().saturating_sub(1));
+                    self.overlay = Some(Overlay::Chooser(c));
+                }
+                KeyCode::Enter => self.choose(c),
+                _ => self.overlay = Some(Overlay::Chooser(c)),
+            },
+            Overlay::Prompt(mut p) => match k.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => self.finish_prompt(p),
+                _ => {
+                    p.input.key(k);
+                    self.overlay = Some(Overlay::Prompt(p));
+                }
+            },
+            Overlay::Help => {}
+        }
+    }
+
+    fn choose(&mut self, c: Chooser) {
+        match c.purpose {
+            ChooseFor::NewType => {
+                let kind = [model::LOGIN, model::NOTE, model::CARD, model::IDENTITY][c.sel];
+                let mut base = model::blank(kind);
+                if let Side::Folder(i) = self.side()
+                    && let Some(f) = self.folders.get(i)
+                {
+                    base["folderId"] = Value::String(f.id.clone());
+                }
+                self.overlay = Some(Overlay::Form(Box::new(Form::new(kind, base, &self.folders, None))));
+            }
+            ChooseFor::MoveTo(id) => {
+                let Some(item) = self.items.iter().find(|i| i.id() == id).cloned() else { return };
+                let mut v = item.raw.clone();
+                v["folderId"] = match &c.ids[c.sel] {
+                    Some(f) => Value::String(f.clone()),
+                    None => Value::Null,
+                };
+                self.write("Moving", "Moved", move |bw, s| bw.edit_item(s, &id, &v));
+            }
+        }
+    }
+
+    fn finish_prompt(&mut self, _p: Prompt) {}
+
+    fn run_act(&mut self, _a: Act) {}
 
     pub fn sides(&self) -> Vec<SideEntry> {
         let n = |f: &dyn Fn(&Item) -> bool| self.items.iter().filter(|i| f(i)).count();
@@ -620,6 +882,8 @@ impl App {
                 self.reveal(idx);
             }
             KeyCode::Char('s') => self.sync(),
+            KeyCode::Char('a') => self.open_add(),
+            KeyCode::Char('e') => self.open_edit(),
             _ => {}
         }
     }
@@ -654,6 +918,17 @@ impl App {
                         self.detail_sel = i;
                         self.copy_selected_detail(i);
                     }
+                    Some(Hit::FormRow(i)) => {
+                        if let Some(Overlay::Form(f)) = &mut self.overlay {
+                            f.set_focus(i);
+                        }
+                    }
+                    Some(Hit::ChooseRow(i)) => {
+                        if let Some(Overlay::Chooser(c)) = &mut self.overlay {
+                            c.sel = i;
+                        }
+                        self.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                    }
                     Some(Hit::Reveal(i)) => {
                         self.focus = Focus::Detail;
                         self.detail_sel = i;
@@ -664,6 +939,14 @@ impl App {
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let d = if m.kind == MouseEventKind::ScrollUp { -1 } else { 1 };
+                match &mut self.overlay {
+                    Some(Overlay::Form(f)) => {
+                        f.move_focus(d);
+                        return;
+                    }
+                    Some(_) => return,
+                    None => {}
+                }
                 if let Some((_, f)) = self.scroll_areas.iter().find(|(r, _)| inside(r)).cloned() {
                     self.move_in(f, d);
                 }
