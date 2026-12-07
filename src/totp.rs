@@ -11,18 +11,17 @@ pub struct Params {
     pub algo: String,
 }
 
+/// Lenient like Bitwarden's own parser: case is ignored and any character outside the
+/// base32 alphabet (spaces, dashes, padding, stray punctuation) is skipped.
 fn base32_decode(s: &str) -> Option<Vec<u8>> {
     let mut bits: u32 = 0;
     let mut n = 0;
     let mut out = Vec::new();
     for c in s.chars() {
-        if c == ' ' || c == '-' || c == '=' {
-            continue;
-        }
         let v = match c.to_ascii_uppercase() {
             c @ 'A'..='Z' => c as u32 - 'A' as u32,
             c @ '2'..='7' => c as u32 - '2' as u32 + 26,
-            _ => return None,
+            _ => continue,
         };
         bits = (bits << 5) | v;
         n += 5;
@@ -34,10 +33,36 @@ fn base32_decode(s: &str) -> Option<Vec<u8>> {
     if out.is_empty() { None } else { Some(out) }
 }
 
-fn query_param<'a>(q: &'a str, key: &str) -> Option<&'a str> {
+/// Percent-decodes a URI query value (`%3D` -> `=`, `+` -> space).
+fn percent_decode(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok();
+                match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    Some(x) => {
+                        out.push(x);
+                        i += 3;
+                        continue;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            b'+' => out.push(b' '),
+            x => out.push(x),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_param(q: &str, key: &str) -> Option<String> {
     q.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
-        (k.eq_ignore_ascii_case(key)).then_some(v)
+        (k.eq_ignore_ascii_case(key)).then(|| percent_decode(v))
     })
 }
 
@@ -48,12 +73,15 @@ pub fn parse(stored: &str) -> Result<Params, String> {
     }
     let (secret_str, digits, period, algo) = if s.to_ascii_lowercase().starts_with("otpauth://") {
         let q = s.split_once('?').map(|x| x.1).unwrap_or("");
+        let q = q.split('#').next().unwrap_or("");
         let secret = query_param(q, "secret").ok_or("otpauth URI has no secret")?;
         (
-            secret.to_string(),
+            secret,
             query_param(q, "digits").and_then(|d| d.parse().ok()).unwrap_or(6),
             query_param(q, "period").and_then(|d| d.parse().ok()).unwrap_or(30),
-            query_param(q, "algorithm").unwrap_or("SHA1").to_ascii_uppercase(),
+            query_param(q, "algorithm")
+                .map(|a| a.trim().to_ascii_uppercase().replace('-', ""))
+                .unwrap_or_else(|| "SHA1".into()),
         )
     } else {
         (s.to_string(), 6, 30, "SHA1".to_string())
@@ -130,7 +158,17 @@ mod tests {
         assert_eq!(p.digits, 8);
         assert_eq!(code_at(&p, 59).unwrap(), "94287082");
         assert!(parse("gezd gnbv").is_ok());
-        assert!(parse("not base32!").is_err());
+        assert!(parse("!!! 0189").is_err());
         assert!(parse("steam://ABC").is_err());
+    }
+
+    #[test]
+    fn lenient_like_bitwarden() {
+        let want = "94287082";
+        let enc = format!("otpauth://totp/A%3AB?issuer=A&secret={SECRET}%3D%3D&algorithm=sha1&digits=8");
+        assert_eq!(code_at(&parse(&enc).unwrap(), 59).unwrap(), want);
+        let mut p = parse(&format!("{}.\t{}\n", &SECRET[..16], &SECRET[16..])).unwrap();
+        p.digits = 8;
+        assert_eq!(code_at(&p, 59).unwrap(), want);
     }
 }
