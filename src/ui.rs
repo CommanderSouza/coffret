@@ -1,6 +1,6 @@
 //! Drawing. ANSI colours only, so the terminal's theme decides the real colours.
 
-use crate::app::{App, Focus, Hit, NoticeKind, Overlay, Screen};
+use crate::app::{App, Focus, Hit, NoticeKind, Overlay, Screen, Side};
 use crate::form::Kind;
 use crate::model;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -22,6 +22,22 @@ pub fn accent() -> Style {
 }
 pub fn selected() -> Style {
     Style::default().fg(Color::Black).bg(Color::Cyan)
+}
+
+/// Each item type has its own colour, used for its glyph everywhere.
+pub fn type_color(t: u8) -> Color {
+    match t {
+        model::LOGIN => Color::Blue,
+        model::NOTE => Color::Yellow,
+        model::CARD => Color::Magenta,
+        model::IDENTITY => Color::Green,
+        model::SSH => Color::Cyan,
+        _ => MUTED,
+    }
+}
+
+fn fg(c: Color) -> Style {
+    Style::default().fg(c)
 }
 
 pub fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -536,16 +552,29 @@ fn draw_side(f: &mut Frame, app: &mut App, area: Rect) {
         let r = Rect::new(inner.x, y, inner.width, 1);
         let sel = n == app.side_sel;
         let count = e.count.to_string();
-        let label = pad(&format!("{} {}", e.glyph, e.label), (r.width as usize).saturating_sub(count.len() + 2));
-        let line = format!("{}{label} {count}", if sel { "▌" } else { " " });
-        let st = if sel && focused {
-            selected()
-        } else if sel {
-            Style::default().add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
+        let label_w = (r.width as usize).saturating_sub(count.len() + 4);
+        let glyph_c = match e.side {
+            Side::All => ACCENT,
+            Side::Favorites | Side::Trash => Color::Red,
+            Side::Kind(k) => type_color(k),
+            Side::Folder(_) => Color::Yellow,
+            Side::NoFolder => MUTED,
         };
-        f.render_widget(Paragraph::new(clip_to(&line, r.width as usize)).style(st), r);
+        let spans = if sel && focused {
+            vec![Span::raw(format!("▌{} {} {count}", e.glyph, pad(&clip_to(&e.label, label_w), label_w)))]
+        } else {
+            let bold = if sel { Modifier::BOLD } else { Modifier::empty() };
+            vec![
+                Span::styled(if sel { "▌" } else { " " }, fg(ACCENT)),
+                Span::styled(e.glyph, fg(glyph_c)),
+                Span::raw(" "),
+                Span::styled(pad(&clip_to(&e.label, label_w), label_w), Style::default().add_modifier(bold)),
+                Span::raw(" "),
+                Span::styled(count, if e.count == 0 { muted() } else { fg(ACCENT) }),
+            ]
+        };
+        let st = if sel && focused { selected() } else { Style::default() };
+        f.render_widget(Paragraph::new(Line::from(spans)).style(st), r);
         app.hits.push((r, Hit::Side(n)));
     }
 }
@@ -590,25 +619,33 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
     let w = body.width as usize;
     let sel_i = app.list_sel;
     let off = app.list_off;
-    let mut draws = vec![];
     for (n, it) in view.iter().enumerate().skip(off).take(rows) {
         let r = Rect::new(body.x, body.y + ((n - off) * 2) as u16, body.width, 2);
         let sel = n == sel_i;
+        let name = pad(&clip_to(it.name(), w.saturating_sub(5)), w.saturating_sub(5));
         let fav = if it.favorite() { "♥" } else { " " };
-        let l1 = format!("{}{} {}", if sel { "▌" } else { " " }, model::type_glyph(it.kind()), it.name());
-        let l1 = format!("{}{fav}", pad(&clip_to(&l1, w.saturating_sub(2)), w.saturating_sub(1)));
-        let l2 = format!("   {}", it.summary());
-        draws.push((r, n, l1, clip_to(&l2, w), sel));
-    }
-    for (r, n, l1, l2, sel) in draws {
-        let (s1, s2) = if sel && focused {
-            (selected(), selected())
-        } else if sel {
-            (Style::default().add_modifier(Modifier::BOLD), muted())
+        let l2 = pad(&clip_to(&format!("   {}", it.summary()), w), w);
+        let marker = if sel { "▌" } else { " " };
+        let glyph = model::type_glyph(it.kind());
+        let lines = if sel && focused {
+            vec![
+                Line::from(format!("{marker}{glyph} {name} {fav}")).style(selected().add_modifier(Modifier::BOLD)),
+                Line::from(l2).style(selected()),
+            ]
         } else {
-            (Style::default(), muted())
+            vec![
+                Line::from(vec![
+                    Span::styled(marker, fg(ACCENT)),
+                    Span::styled(glyph, fg(type_color(it.kind()))),
+                    Span::raw(" "),
+                    Span::styled(name, if sel { accent() } else { Style::default().add_modifier(Modifier::BOLD) }),
+                    Span::raw(" "),
+                    Span::styled(fav, fg(Color::Red)),
+                ]),
+                Line::styled(l2, muted()),
+            ]
         };
-        f.render_widget(Paragraph::new(vec![Line::styled(l1, s1), Line::styled(pad(&l2, w), s2)]), r);
+        f.render_widget(Paragraph::new(lines), r);
         app.hits.push((r, Hit::Row(n)));
     }
     if view.len() > rows {
@@ -627,11 +664,16 @@ fn scroll_thumb(inner: Rect, total: usize, shown: usize, off: usize) -> Rect {
 fn draw_detail(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Detail;
     let item = app.selected();
+    let name_st = if focused { accent() } else { Style::default().add_modifier(Modifier::BOLD) };
     let title = match &item {
-        Some(i) => format!(" ⓘ {} ", clip_to(i.name(), area.width.saturating_sub(10) as usize)),
-        None => " ⓘ Details ".to_string(),
+        Some(i) => Line::from(vec![
+            Span::raw(" "),
+            Span::styled(model::type_glyph(i.kind()), fg(type_color(i.kind()))),
+            Span::styled(format!(" {} ", clip_to(i.name(), area.width.saturating_sub(10) as usize)), name_st),
+        ]),
+        None => Line::from(Span::styled(" ⓘ Details ", name_st)),
     };
-    let blk = block(&title[1..title.len() - 1], focused);
+    let blk = block("", focused).title(title);
     let inner = blk.inner(area);
     f.render_widget(blk, area);
     app.scroll_areas.push((area, Focus::Detail));
@@ -664,20 +706,30 @@ fn draw_detail(f: &mut Frame, app: &mut App, area: Rect) {
             }
         }
         let sel = n == app.detail_sel;
-        let marker = if sel { "▌" } else { " " };
+        let marker = Span::styled(if sel { "▌" } else { " " }, fg(ACCENT));
+        let hidden = r.secret && !app.is_revealed(item.id(), &r.key);
+        let label_st = if r.key.starts_with("cf.") {
+            fg(Color::Magenta)
+        } else if r.key.starts_with("hist.") {
+            muted()
+        } else {
+            fg(ACCENT)
+        };
         for (k, c) in chunks.iter().enumerate() {
             let label = if k == 0 { pad(&r.label, label_w) } else { " ".repeat(label_w) };
-            let vst = if r.key == "totp" { Style::default().fg(Color::Green) } else { Style::default() };
-            let mut spans = vec![Span::raw(marker), Span::styled(label, muted()), Span::raw(" "), Span::styled(pad(c, val_w), vst)];
+            let mut spans = vec![marker.clone(), Span::styled(label, label_st), Span::raw(" ")];
+            let value = value_spans(&r.key, c, hidden, k == 0, item.kind());
+            let used: usize = value.iter().map(|s| s.content.chars().count()).sum();
+            spans.extend(value);
+            spans.push(Span::raw(" ".repeat(val_w.saturating_sub(used))));
             if k == 0 {
-                let mut b = String::new();
                 if r.copy.is_some() {
-                    b.push_str(" ⧉ ");
+                    spans.push(Span::styled(" ⧉ ", fg(ACCENT)));
                 }
                 if r.secret {
-                    b.push_str(if app.is_revealed(item.id(), &r.key) { " ◎ " } else { " ◉ " });
+                    let g = if app.is_revealed(item.id(), &r.key) { " ◎ " } else { " ◉ " };
+                    spans.push(Span::styled(g, fg(Color::Yellow)));
                 }
-                spans.push(Span::styled(b, Style::default().fg(Color::Cyan)));
             }
             let mut line = Line::from(spans);
             if sel && focused {
@@ -712,5 +764,49 @@ fn draw_detail(f: &mut Frame, app: &mut App, area: Rect) {
                 app.hits.push((Rect::new(bx, r.y, 3, 1), Hit::Copy(*n)));
             }
         }
+    }
+}
+
+/// A detail value, coloured by what it holds.
+fn value_spans(key: &str, text: &str, hidden: bool, first: bool, kind: u8) -> Vec<Span<'static>> {
+    let t = text.to_string();
+    if hidden {
+        return vec![Span::styled(t, fg(Color::Yellow))];
+    }
+    let base = key.split('.').next().unwrap_or(key);
+    match base {
+        "type" if first => vec![
+            Span::styled(format!("{} ", model::type_glyph(kind)), fg(type_color(kind))),
+            Span::styled(t, fg(type_color(kind))),
+        ],
+        "folder" if first => vec![Span::styled("▸ ", fg(Color::Yellow)), Span::raw(t)],
+        "totp" => match t.rsplit_once("  ") {
+            Some((code, left)) if left.ends_with('s') => {
+                let secs: u64 = left.trim().trim_end_matches('s').parse().unwrap_or(30);
+                let c = if secs <= 5 { Color::Red } else if secs <= 10 { Color::Yellow } else { MUTED };
+                vec![
+                    Span::styled(code.to_string(), fg(Color::Green).add_modifier(Modifier::BOLD)),
+                    Span::raw("  "),
+                    Span::styled(format!("◷ {}", left.trim()), fg(c)),
+                ]
+            }
+            _ => vec![Span::styled(format!("✗ {t}"), fg(Color::Red))],
+        },
+        "uri" => match t.rsplit_once("  [") {
+            Some((url, m)) => vec![
+                Span::styled(url.to_string(), fg(Color::Cyan).add_modifier(Modifier::UNDERLINED)),
+                Span::styled(format!("  [{m}"), muted()),
+            ],
+            None => vec![Span::styled(t, fg(Color::Cyan).add_modifier(Modifier::UNDERLINED))],
+        },
+        "username" | "id" | "fullname" | "holder" => {
+            vec![Span::styled(t, Style::default().add_modifier(Modifier::BOLD))]
+        }
+        "email" | "phone" => vec![Span::styled(t, fg(Color::Cyan))],
+        "password" | "number" | "code" | "priv" | "ssn" | "passport" | "license" | "hist" => {
+            vec![Span::styled(t, fg(Color::Yellow))]
+        }
+        "fp" | "created" | "modified" | "deleted" => vec![Span::styled(t, muted())],
+        _ => vec![Span::raw(t)],
     }
 }
