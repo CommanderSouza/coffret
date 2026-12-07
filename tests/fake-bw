@@ -6,6 +6,7 @@ $FAKE_BW_PASSWORD (default "demo"). Knobs:
   FAKE_BW_STATUS=unauthenticated   report that nobody is logged in
   FAKE_BW_FAIL=<cmd>               make that command fail (e.g. sync, list, create)
   FAKE_BW_DELAY=<seconds>          sleep before answering
+Like the real bw, BW_QUIET=true silences stdout.
 """
 import base64, json, os, sys, time, uuid, random, tempfile
 
@@ -200,4 +201,7 @@ def main():
     die("fake bw: unsupported command: " + " ".join(pos))
 
 
+# Like the real bw: BW_QUIET=true silences everything on stdout.
+if os.environ.get("BW_QUIET") == "true":
+    sys.stdout = open(os.devnull, "w")
 main()

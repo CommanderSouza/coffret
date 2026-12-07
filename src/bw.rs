@@ -113,7 +113,6 @@ impl Bw {
             .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("BW_QUIET", "true")
             .env("NO_COLOR", "1");
         if let Some(s) = session {
             cmd.env("BW_SESSION", s);
