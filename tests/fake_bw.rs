@@ -145,3 +145,33 @@ fn timeout_kills_a_slow_bw() {
     assert!(e.contains("timed out"), "{e}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ssh_keys_are_created_and_edited() {
+    let (bw, s, dir) = unlocked();
+    // bw refuses an SSH key item without its key, and so does the fake.
+    let mut bare = model::blank(5);
+    bare["name"] = "No key".into();
+    assert!(bw.create_item(&s, &bare).unwrap_err().contains("required"));
+
+    let mut base = model::blank(5);
+    base["sshKey"] = coffret::sshgen::generate().unwrap();
+    let key = base["sshKey"].clone();
+    let mut f = Form::new(5, base, &[], None);
+    f.set_text("name", "Server key");
+    bw.create_item(&s, &f.to_value()).unwrap();
+    let d = bw.load_all(&s).unwrap();
+    let item = parse_items(&d["items"]).into_iter().find(|i| i.name() == "Server key").unwrap();
+    assert_eq!(item.raw["sshKey"], key);
+
+    // Editing renames it and keeps the key as it is.
+    let mut f = Form::new(5, item.raw.clone(), &[], Some(item.id().to_string()));
+    f.set_text("name", "Renamed key");
+    f.set_text("notes", "deploy");
+    bw.edit_item(&s, item.id(), &f.to_value()).unwrap();
+    let d = bw.load_all(&s).unwrap();
+    let item = parse_items(&d["items"]).into_iter().find(|i| i.name() == "Renamed key").unwrap();
+    assert_eq!(item.raw["sshKey"], key);
+    assert_eq!(item.raw["notes"], "deploy");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -128,3 +128,40 @@ fn tiny_terminals_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn add_an_ssh_key() {
+    let (mut app, mut term) = app();
+    pump(&mut app, &mut term, |a| matches!(a.screen, Screen::Lock));
+    for c in "demo".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Enter);
+    pump(&mut app, &mut term, |a| matches!(a.screen, Screen::Main) && a.busy.is_none());
+    let before = app.items.len();
+
+    key(&mut app, KeyCode::Char('a'));
+    for _ in 0..4 {
+        key(&mut app, KeyCode::Down);
+    }
+    key(&mut app, KeyCode::Enter);
+    let public = |a: &App| match &a.overlay {
+        Some(Overlay::Form(f)) => f.rows.iter().find(|r| r.key == "ssh.publicKey").unwrap().input.text.clone(),
+        _ => panic!("no form"),
+    };
+    let first = public(&app);
+    assert!(first.starts_with("ssh-ed25519 "));
+    // Ctrl+G makes a different key.
+    app.on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+    let second = public(&app);
+    assert_ne!(first, second);
+    for c in "Server".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    pump(&mut app, &mut term, |a| a.items.len() == before + 1 && a.busy.is_none());
+    let item = app.items.iter().find(|i| i.name() == "Server").unwrap();
+    assert_eq!(item.kind(), 5);
+    assert_eq!(item.raw["sshKey"]["publicKey"], second.as_str());
+    assert!(item.raw["sshKey"]["privateKey"].as_str().unwrap().contains("OPENSSH PRIVATE KEY"));
+}

@@ -315,6 +315,7 @@ fn draw_form(f: &mut Frame, app: &mut App, area: Rect, form: &crate::form::Form)
         let value: Vec<Span> = match row.kind {
             Kind::Bool => vec![Span::raw(if row.sel == 1 { "[x]" } else { "[ ]" })],
             Kind::Choice => vec![Span::raw(format!("‹ {} ›", row.opts[row.sel].0))],
+            Kind::Fixed => vec![Span::styled(clip_to(&row.input.text, val_w), muted())],
             _ => {
                 let t = row.input.text.replace('\n', "⏎");
                 let t = if row.kind == Kind::Secret && !row.revealed { "•".repeat(row.input.len()) } else { t };
@@ -419,7 +420,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("? F1", "this help"),
         ("q", "quit (the vault stays unlocked for other tools)"),
         ("", ""),
-        ("In a form", "Tab next, ^S save, Esc cancel, ^G generate"),
+        ("In a form", "Tab next, ^S save, Esc cancel, ^G generate (or a new SSH key)"),
         ("", "^N add URL, ^F add field, ^D remove, ^R reveal"),
         ("", ""),
         ("Mouse", "click selects or presses a button, wheel scrolls"),

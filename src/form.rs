@@ -2,7 +2,7 @@
 //! clone of it, so fields Coffret does not show survive an edit.
 
 use crate::input::Input;
-use crate::model::{self, CARD, Folder, IDENTITY, LOGIN, NOTE};
+use crate::model::{self, CARD, Folder, IDENTITY, LOGIN, NOTE, SSH};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Map, Value, json};
 
@@ -14,6 +14,8 @@ pub enum Kind {
     Notes,
     Bool,
     Choice,
+    /// Shown, not editable: the key of an SSH key item.
+    Fixed,
 }
 
 pub struct Row {
@@ -85,6 +87,17 @@ fn boolean(key: &str, label: &str, on: bool) -> Row {
         sel: on as usize,
         revealed: false,
     }
+}
+
+fn ssh_rows(base: &Value) -> Vec<Row> {
+    let k = &base["sshKey"];
+    let public = k["publicKey"].as_str().unwrap_or("");
+    let algo = public.split(' ').next().unwrap_or("").trim_start_matches("ssh-");
+    vec![
+        text("ssh.publicKey", "Public key", Kind::Fixed, public),
+        text("ssh.keyFingerprint", "Fingerprint", Kind::Fixed, k["keyFingerprint"].as_str().unwrap_or("")),
+        text("ssh.privateKey", "Private key", Kind::Fixed, &format!("•••••••• {algo}, copy it from the details")),
+    ]
 }
 
 fn str_opts(list: &[&str], none: &str) -> Vec<(String, Value)> {
@@ -195,6 +208,10 @@ impl Form {
                     rows.push(text(&format!("identity.{k}"), l, kind, &get_str(&base, &format!("identity.{k}"))));
                 }
             }
+            SSH => {
+                rows.push(header("SSH key"));
+                rows.extend(ssh_rows(&base));
+            }
             _ => {}
         }
         rows.push(header("Notes"));
@@ -215,7 +232,21 @@ impl Form {
     }
 
     fn focusable(&self, i: usize) -> bool {
-        self.rows.get(i).is_some_and(|r| r.kind != Kind::Header)
+        self.rows.get(i).is_some_and(|r| !matches!(r.kind, Kind::Header | Kind::Fixed))
+    }
+
+    /// Put a new key into an SSH key form. The key rows are display only; the key is saved
+    /// from `base`.
+    pub fn set_ssh_key(&mut self, key: Value) {
+        self.base["sshKey"] = key;
+        let fresh = ssh_rows(&self.base);
+        let mut fresh = fresh.into_iter();
+        for r in self.rows.iter_mut().filter(|r| r.key.starts_with("ssh.")) {
+            if let Some(n) = fresh.next() {
+                *r = n;
+            }
+        }
+        self.dirty = true;
     }
 
     pub fn move_focus(&mut self, delta: isize) {
@@ -353,7 +384,7 @@ impl Form {
             let t = r.input.text.clone();
             let parts: Vec<&str> = r.key.split('.').collect();
             match (r.kind, parts.as_slice()) {
-                (Kind::Header, _) => {}
+                (Kind::Header | Kind::Fixed, _) => {}
                 (_, ["uri", g, what]) => {
                     let g: usize = g.parse().unwrap_or(0);
                     if !order_u.contains(&g) {

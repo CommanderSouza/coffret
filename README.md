@@ -1,6 +1,6 @@
 # Coffret
 
-Coffret is a terminal manager for a Bitwarden or Vaultwarden vault, in the Noctalia app family. It drives the official `bw` command line tool, so it can add, edit, move, favorite and delete every kind of item (logins, secure notes, cards, identities), manage folders and the trash, show one-time codes with a countdown, and generate passwords. *Coffret* is French for a small chest for valuables. The browser extension stays your autofill; Coffret is for managing.
+Coffret is a terminal manager for a Bitwarden or Vaultwarden vault, in the Noctalia app family. It drives the official `bw` command line tool, so it can add, edit, move, favorite and delete every kind of item (logins, secure notes, cards, identities, SSH keys), manage folders and the trash, show one-time codes with a countdown, generate passwords, and make new Ed25519 SSH keys. *Coffret* is French for a small chest for valuables. The browser extension stays your autofill; Coffret is for managing.
 
 ![Coffret](docs/screenshot.png)
 
@@ -30,7 +30,7 @@ The window has a sidebar (All items, Favorites, the item types, your folders, No
 | `?` or F1 | help |
 | `q` | quit |
 
-In a form: Tab or the arrows move, Ctrl+S saves, Esc cancels (it asks if you changed something), Ctrl+G fills a password field with a generated one, Ctrl+N adds a URL, Ctrl+F a custom field, Ctrl+D removes the URL or field under the cursor, Ctrl+R reveals a hidden value. Fields Coffret does not show are kept as they are when you save.
+In a form: Tab or the arrows move, Ctrl+S saves, Esc cancels (it asks if you changed something), Ctrl+G fills a password field with a generated one (in a new SSH key, it makes another key; a saved key stays as it is), Ctrl+N adds a URL, Ctrl+F a custom field, Ctrl+D removes the URL or field under the cursor, Ctrl+R reveals a hidden value. Fields Coffret does not show are kept as they are when you save.
 
 The mouse works everywhere: a click selects a row or presses a button (including the key bar at the bottom and the copy and reveal buttons beside each field), and the wheel scrolls the panel under the pointer.
 
@@ -55,11 +55,11 @@ COFFRET_BW=tests/fake-bw cargo run   # try it on fake demo data, master password
 ## Arch package
 
 ```sh
-tar -czf packaging/arch/coffret-0.1.0.tar.gz \
-  --transform='s,^,coffret-0.1.0/,' --exclude=target \
+tar -czf packaging/arch/coffret-0.2.0.tar.gz \
+  --transform='s,^,coffret-0.2.0/,' --exclude=target \
   Cargo.toml Cargo.lock src assets LICENSE README.md
 PKGDEST="$PWD/dist" makepkg -D packaging/arch -Cf
-sudo pacman -U dist/coffret-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U dist/coffret-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
 ## License
@@ -72,5 +72,6 @@ Thanks to these open source projects:
 
 - [ratatui](https://github.com/ratatui/ratatui) (MIT): the terminal UI library.
 - [crossterm](https://github.com/crossterm-rs/crossterm) (MIT): terminal input and output.
+- [ssh-key](https://github.com/RustCrypto/SSH) (Apache-2.0 or MIT): makes the SSH keys, in memory.
 - [Bitwarden CLI](https://github.com/bitwarden/clients) (GPL-3.0): the backend that talks to the vault.
 - [Rossignol](https://git.disroot.org/souzaricardo/rossignol) (GPL-3.0-or-later, from Yututui under MIT): the look and the interaction patterns.

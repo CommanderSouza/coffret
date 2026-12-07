@@ -4,6 +4,7 @@ use crate::bw::{Bw, GenOpts};
 use crate::form::{Form, FormAction, Kind};
 use crate::input::Input;
 use crate::model::{self, Folder, Item};
+use crate::sshgen;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use serde_json::Value;
@@ -494,8 +495,8 @@ impl App {
     fn open_add(&mut self) {
         self.overlay = Some(Overlay::Chooser(Chooser {
             title: "New item".into(),
-            opts: ["Login", "Secure note", "Card", "Identity"].iter().map(|s| s.to_string()).collect(),
-            ids: vec![None; 4],
+            opts: ["Login", "Secure note", "Card", "Identity", "SSH key"].iter().map(|s| s.to_string()).collect(),
+            ids: vec![None; 5],
             sel: 0,
             purpose: ChooseFor::NewType,
         }));
@@ -507,10 +508,6 @@ impl App {
             return;
         }
         let Some(item) = self.selected() else { return };
-        if item.kind() == model::SSH {
-            self.notify("SSH keys cannot be edited here", NoticeKind::Warn);
-            return;
-        }
         let f = Form::new(item.kind(), item.raw.clone(), &self.folders, Some(item.id().to_string()));
         self.overlay = Some(Overlay::Form(Box::new(f)));
     }
@@ -540,7 +537,16 @@ impl App {
                     FormAction::None => {}
                     FormAction::Save => self.save_form(&mut f),
                     FormAction::Generate => {
-                        if f.rows[f.focus].kind == Kind::Secret {
+                        if f.kind == model::SSH {
+                            if f.edit_id.is_some() {
+                                self.notify("A saved SSH key cannot be replaced; add a new item", NoticeKind::Warn);
+                            } else {
+                                match sshgen::generate() {
+                                    Ok(k) => f.set_ssh_key(k),
+                                    Err(e) => self.notify(format!("Could not make an SSH key: {e}"), NoticeKind::Error),
+                                }
+                            }
+                        } else if f.rows[f.focus].kind == Kind::Secret {
                             let o = self.gen_opts.clone();
                             let sess = self.session_str();
                             self.spawn(Tag::Gen, "Generating", move |bw| bw.generate(sess.as_deref(), &o));
@@ -621,8 +627,17 @@ impl App {
     fn choose(&mut self, c: Chooser) {
         match c.purpose {
             ChooseFor::NewType => {
-                let kind = [model::LOGIN, model::NOTE, model::CARD, model::IDENTITY][c.sel];
+                let kind = [model::LOGIN, model::NOTE, model::CARD, model::IDENTITY, model::SSH][c.sel];
                 let mut base = model::blank(kind);
+                if kind == model::SSH {
+                    match sshgen::generate() {
+                        Ok(k) => base["sshKey"] = k,
+                        Err(e) => {
+                            self.notify(format!("Could not make an SSH key: {e}"), NoticeKind::Error);
+                            return;
+                        }
+                    }
+                }
                 if let Side::Folder(i) = self.side()
                     && let Some(f) = self.folders.get(i)
                 {

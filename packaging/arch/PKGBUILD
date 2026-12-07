@@ -1,5 +1,5 @@
 pkgname=coffret
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='A Noctalia terminal manager for a Bitwarden or Vaultwarden vault'
 arch=('x86_64')

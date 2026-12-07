@@ -20,6 +20,14 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def check_ssh(obj):
+    # Like bw's SshKeyExport.toView: an SSH key item needs all three key fields.
+    if obj.get("type") == 5:
+        k = obj.get("sshKey") or {}
+        for f, what in (("privateKey", "private key"), ("publicKey", "public key"), ("keyFingerprint", "fingerprint")):
+            if not (k.get(f) or "").strip(): die(f"SSH key {what} is required.")
+
+
 def item(kind, name, **kw):
     base = {
         "object": "item", "id": str(uuid.uuid4()), "organizationId": None, "folderId": None,
@@ -163,6 +171,7 @@ def main():
             obj = json.loads(base64.b64decode(sys.stdin.read()))
         except Exception:
             die("Error: invalid input (bad base64 or JSON).")
+        if pos[1] == "item": check_ssh(obj)
         obj["id"] = str(uuid.uuid4())
         if pos[1] == "item":
             obj.update({"object": "item", "revisionDate": NOW(), "creationDate": NOW(), "deletedDate": None})
@@ -176,6 +185,7 @@ def main():
             obj = json.loads(base64.b64decode(sys.stdin.read()))
         except Exception:
             die("Error: invalid input (bad base64 or JSON).")
+        if pos[1] == "item": check_ssh(obj)
         coll = v["items" if pos[1] == "item" else "folders"]
         for n, x in enumerate(coll):
             if x["id"] == pos[2]:

@@ -6,5 +6,6 @@ pub mod clip;
 pub mod form;
 pub mod input;
 pub mod model;
+pub mod sshgen;
 pub mod totp;
 pub mod ui;
