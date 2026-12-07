@@ -1,10 +1,10 @@
 pkgname=coffret
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='A Noctalia terminal manager for a Bitwarden or Vaultwarden vault'
 arch=('x86_64')
 license=('GPL-3.0-or-later')
-depends=('bitwarden-cli' 'glibc' 'hicolor-icon-theme' 'kitty' 'libgcc' 'wl-clipboard')
+depends=('bitwarden-cli' 'curl' 'glibc' 'hicolor-icon-theme' 'kitty' 'libgcc' 'wl-clipboard')
 makedepends=('rust')
 checkdepends=('desktop-file-utils')
 

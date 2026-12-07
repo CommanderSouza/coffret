@@ -1,6 +1,6 @@
 [package]
 name = "coffret"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A Noctalia terminal manager for a Bitwarden or Vaultwarden vault"
 license = "GPL-3.0-or-later"
@@ -24,6 +24,7 @@ hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std", "getrandom"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "webp", "gif", "bmp"] }
 
 [profile.release]
 lto = true

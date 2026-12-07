@@ -1,6 +1,7 @@
 //! Application state, background jobs and input handling.
 
 use crate::bw::{Bw, GenOpts};
+use crate::favicon;
 use crate::form::{Form, FormAction, Kind};
 use crate::input::Input;
 use crate::model::{self, Folder, Item};
@@ -8,7 +9,7 @@ use crate::sshgen;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -144,6 +145,14 @@ pub struct SideEntry {
     pub count: usize,
 }
 
+/// A website icon, by host.
+pub enum Icon {
+    Loading,
+    Missing,
+    /// Sent to the terminal under this image id, `cols` cells wide.
+    Ready { id: u32, cols: u16 },
+}
+
 pub struct App {
     pub bw: Bw,
     pub tx: Sender<Msg>,
@@ -182,6 +191,16 @@ pub struct App {
     pub overlay: Option<Overlay>,
     pub gen_opts: GenOpts,
     write_ok: String,
+    /// Draw website icons (kitty graphics); set by `main` when the terminal can.
+    pub icons_on: bool,
+    /// The vault's server URL from `bw status`, for the icon service.
+    server: String,
+    icons: HashMap<String, Icon>,
+    icon_tx: Sender<(String, Option<favicon::Rgba>)>,
+    icon_rx: Receiver<(String, Option<favicon::Rgba>)>,
+    next_icon_id: u32,
+    /// Escape codes for the terminal, written by `main` before the next draw.
+    gfx: String,
 }
 
 fn now_hhmm() -> String {
@@ -227,6 +246,7 @@ pub fn idle_from_env() -> Duration {
 impl App {
     pub fn new(bw: Bw) -> App {
         let (tx, rx) = channel();
+        let (icon_tx, icon_rx) = channel();
         let mut app = App {
             bw,
             tx,
@@ -262,6 +282,13 @@ impl App {
             overlay: None,
             gen_opts: GenOpts::default(),
             write_ok: String::new(),
+            icons_on: false,
+            server: String::new(),
+            icons: HashMap::new(),
+            icon_tx,
+            icon_rx,
+            next_icon_id: 1,
+            gfx: String::new(),
         };
         app.check_status();
         app
@@ -335,7 +362,62 @@ impl App {
         self.overlay = None;
         self.filter = Input::default();
         self.filtering = false;
+        self.drop_icons();
         self.screen = Screen::Lock;
+    }
+
+    /// The icon of a login item's first website, fetched in the background on first use.
+    pub fn icon_for(&mut self, item: &Item) -> Option<(u32, u16)> {
+        if !self.icons_on || item.kind() != model::LOGIN {
+            return None;
+        }
+        let host = item.uris().iter().find_map(|u| favicon::host_of(u))?;
+        match self.icons.get(&host) {
+            Some(Icon::Ready { id, cols }) => Some((*id, *cols)),
+            Some(_) => None,
+            None => {
+                self.icons.insert(host.clone(), Icon::Loading);
+                let (server, tx) = (self.server.clone(), self.icon_tx.clone());
+                std::thread::spawn(move || {
+                    let img = favicon::fetch(&server, &host);
+                    let _ = tx.send((host, img));
+                });
+                None
+            }
+        }
+    }
+
+    fn on_icon(&mut self, host: String, img: Option<favicon::Rgba>) {
+        // An answer for a fetch started before a lock is dropped.
+        if !matches!(self.icons.get(&host), Some(Icon::Loading)) {
+            return;
+        }
+        let icon = match img {
+            Some(img) => {
+                let (id, cols) = (self.next_icon_id, favicon::cols());
+                // The id rides in a 24-bit foreground colour.
+                self.next_icon_id = (id % 0xFF_FFFF) + 1;
+                self.gfx.push_str(&favicon::transmit(id, &img, cols));
+                Icon::Ready { id, cols }
+            }
+            None => Icon::Missing,
+        };
+        self.icons.insert(host, icon);
+    }
+
+    /// Free every icon in the terminal and forget them.
+    fn drop_icons(&mut self) {
+        for icon in self.icons.values() {
+            if let Icon::Ready { id, .. } = icon {
+                self.gfx.push_str(&favicon::delete(*id));
+            }
+        }
+        self.icons.clear();
+    }
+
+    /// Terminal escape codes to write before the next draw.
+    pub fn take_gfx(&mut self) -> String {
+        std::mem::take(&mut self.gfx)
     }
 
     fn apply_data(&mut self, data: &Value) {
@@ -358,6 +440,7 @@ impl App {
         match (m.tag, m.res) {
             (Tag::Status, Ok(out)) => {
                 let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+                self.server = v["serverUrl"].as_str().unwrap_or_default().to_string();
                 match v["status"].as_str() {
                     Some("unauthenticated") => {
                         self.screen = Screen::Fatal(
@@ -430,6 +513,9 @@ impl App {
 
     pub fn on_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
+        while let Ok((host, img)) = self.icon_rx.try_recv() {
+            self.on_icon(host, img);
+        }
         if let Some((_, _, t)) = &self.notice
             && t.elapsed() > Duration::from_secs(6)
         {

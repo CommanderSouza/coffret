@@ -2,6 +2,7 @@ use coffret::{app, bw, ui};
 
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use crossterm::execute;
+use std::io::Write;
 use std::time::Duration;
 
 const HELP: &str = "coffret: a terminal manager for a Bitwarden or Vaultwarden vault
@@ -43,9 +44,11 @@ fn main() {
         eprintln!("coffret crashed at {loc} (details hidden to keep secrets out of the output)");
     }));
     let mut app = app::App::new(bw::Bw::from_env());
+    app.icons_on = coffret::favicon::supported();
     let res = run(&mut terminal, &mut app);
     // Drop the session key and decrypted items; do not run `bw lock`.
     app.lock();
+    write_gfx(&mut app);
     let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     if let Err(e) = res {
@@ -57,6 +60,7 @@ fn main() {
 fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> std::io::Result<()> {
     while !app.quit {
         app.on_tick();
+        write_gfx(app);
         terminal.draw(|f| ui::draw(f, app))?;
         if event::poll(Duration::from_millis(80))? {
             match event::read()? {
@@ -70,4 +74,14 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> std::io::
         }
     }
     Ok(())
+}
+
+/// Send pending kitty graphics (icon uploads and deletes) straight to the terminal.
+fn write_gfx(app: &mut app::App) {
+    let g = app.take_gfx();
+    if !g.is_empty() {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(g.as_bytes());
+        let _ = out.flush();
+    }
 }

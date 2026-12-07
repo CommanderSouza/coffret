@@ -3,6 +3,7 @@
 pub mod app;
 pub mod bw;
 pub mod clip;
+pub mod favicon;
 pub mod form;
 pub mod input;
 pub mod model;

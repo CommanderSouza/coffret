@@ -34,12 +34,15 @@ In a form: Tab or the arrows move, Ctrl+S saves, Esc cancels (it asks if you cha
 
 The mouse works everywhere: a click selects a row or presses a button (including the key bar at the bottom and the copy and reveal buttons beside each field), and the wheel scrolls the panel under the pointer.
 
+In kitty, a login shows its website's icon above the details, taken from your server's icon service like the Bitwarden apps do (Vaultwarden's `/icons`, or `icons.bitwarden.net` for Bitwarden's cloud). Icons stay in memory and are dropped when the vault locks; items without an icon look as before.
+
 Copying uses `wl-copy --sensitive`. After 30 seconds the clipboard is cleared, but only if it still holds the value Coffret copied.
 
 ## Requirements
 
 - [`bitwarden-cli`](https://bitwarden.com/help/cli/) (`bw`), logged in to your server
 - `wl-clipboard` (Wayland)
+- `curl`, to fetch website icons
 - a terminal with Unicode glyphs; the launcher entry uses kitty
 
 ## Build
@@ -55,11 +58,11 @@ COFFRET_BW=tests/fake-bw cargo run   # try it on fake demo data, master password
 ## Arch package
 
 ```sh
-tar -czf packaging/arch/coffret-0.2.0.tar.gz \
-  --transform='s,^,coffret-0.2.0/,' --exclude=target \
+tar -czf packaging/arch/coffret-0.3.0.tar.gz \
+  --transform='s,^,coffret-0.3.0/,' --exclude=target \
   Cargo.toml Cargo.lock src assets LICENSE README.md
 PKGDEST="$PWD/dist" makepkg -D packaging/arch -Cf
-sudo pacman -U dist/coffret-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U dist/coffret-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
 ## License
@@ -72,6 +75,8 @@ Thanks to these open source projects:
 
 - [ratatui](https://github.com/ratatui/ratatui) (MIT): the terminal UI library.
 - [crossterm](https://github.com/crossterm-rs/crossterm) (MIT): terminal input and output.
+- [image](https://github.com/image-rs/image) (Apache-2.0 or MIT): decodes the website icons.
+- [kitty](https://github.com/kovidgoyal/kitty) (GPL-3.0): its graphics protocol draws the icons.
 - [ssh-key](https://github.com/RustCrypto/SSH) (Apache-2.0 or MIT): makes the SSH keys, in memory.
 - [Bitwarden CLI](https://github.com/bitwarden/clients) (GPL-3.0): the backend that talks to the vault.
 - [Rossignol](https://git.disroot.org/souzaricardo/rossignol) (GPL-3.0-or-later, from Yututui under MIT): the look and the interaction patterns.

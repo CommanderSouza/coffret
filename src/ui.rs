@@ -1,6 +1,7 @@
 //! Drawing. ANSI colours only, so the terminal's theme decides the real colours.
 
 use crate::app::{App, Focus, Hit, NoticeKind, Overlay, Screen, Side};
+use crate::favicon;
 use crate::form::Kind;
 use crate::model;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -689,6 +690,16 @@ fn draw_detail(f: &mut Frame, app: &mut App, area: Rect) {
     // Lay every row out as lines first, so the scroll follows the selected row.
     let mut lines: Vec<(usize, Line)> = vec![];
     let mut first_line_of = vec![];
+    // The website icon goes above the fields, then a blank line. Its lines belong to no row.
+    if let Some((id, cols)) = app.icon_for(&item) {
+        let st = Style::default().fg(Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8));
+        for r in 0..favicon::ROWS {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend((0..cols).map(|c| Span::styled(favicon::placeholder(r, c), st)));
+            lines.push((usize::MAX, Line::from(spans)));
+        }
+        lines.push((usize::MAX, Line::raw("")));
+    }
     for (n, r) in rows.iter().enumerate() {
         first_line_of.push(lines.len());
         let shown = if r.secret && !app.is_revealed(item.id(), &r.key) {
@@ -742,6 +753,8 @@ fn draw_detail(f: &mut Frame, app: &mut App, area: Rect) {
     let h = inner.height as usize;
     app.detail_rows_h = h.max(1);
     if let Some(&start) = first_line_of.get(app.detail_sel) {
+        // With the first row selected, show the icon above it too.
+        let start = if app.detail_sel == 0 { 0 } else { start };
         let end = lines.iter().rposition(|(n, _)| *n == app.detail_sel).unwrap_or(start);
         if start < app.detail_off {
             app.detail_off = start;
@@ -753,6 +766,9 @@ fn draw_detail(f: &mut Frame, app: &mut App, area: Rect) {
     for (y, (n, line)) in lines.iter().skip(off).take(h).enumerate() {
         let r = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
         f.render_widget(Paragraph::new(line.clone()), r);
+        if *n == usize::MAX {
+            continue;
+        }
         app.hits.push((r, Hit::Detail(*n)));
         let rw = rows[*n].copy.is_some() as u16;
         let sw = rows[*n].secret as u16;
