@@ -1,6 +1,6 @@
 pkgname=coffret
 pkgver=0.3.0
-pkgrel=2
+pkgrel=3
 pkgdesc='A Noctalia terminal manager for a Bitwarden or Vaultwarden vault'
 arch=('x86_64')
 license=('GPL-3.0-or-later')
