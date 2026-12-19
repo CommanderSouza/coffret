@@ -381,10 +381,12 @@ pub fn details(item: &Item, totp: Option<Result<(String, u64), String>>, folder:
                 if uri.is_empty() {
                     continue;
                 }
+                // The match rule is shown only when it is not the default, as in the Bitwarden apps.
+                let rule = match_name(&u["match"]);
                 rows.push(Detail {
                     key: format!("uri.{n}"),
                     label: if n == 0 { "Website".into() } else { format!("Website {}", n + 1) },
-                    value: format!("{uri}  [{}]", match_name(&u["match"])),
+                    value: if rule == "default" { uri.into() } else { format!("{uri}  [{rule}]") },
                     secret: false,
                     copy: Some(uri.into()),
                 });
@@ -500,7 +502,7 @@ mod tests {
         let rows = details(&login(), None, "Banking");
         let pw = rows.iter().find(|r| r.key == "password").unwrap();
         assert!(pw.secret);
-        assert!(rows.iter().any(|r| r.key == "uri.0" && r.value.contains("default")));
+        assert!(rows.iter().any(|r| r.key == "uri.0" && r.value == "https://bank.example.com"));
         assert!(rows.iter().any(|r| r.key == "folder" && r.value == "Banking"));
     }
 
