@@ -128,6 +128,11 @@ fn field_type_opts(with_linked: bool) -> Vec<(String, Value)> {
     v
 }
 
+/// A hidden custom field's value is masked in the form, like a password.
+fn value_kind(field_type: &Value) -> Kind {
+    if field_type == &json!(1) { Kind::Secret } else { Kind::Text }
+}
+
 fn get_str(v: &Value, path: &str) -> String {
     let mut cur = v;
     for p in path.split('.') {
@@ -166,7 +171,11 @@ impl Form {
                 rows.push(text("login.password", "Password", Kind::Secret, &get_str(&base, "login.password")));
                 rows.push(text("login.totp", "Authenticator key", Kind::Secret, &get_str(&base, "login.totp")));
                 rows.push(header("Websites"));
-                let uris = base["login"]["uris"].as_array().cloned().unwrap_or_default();
+                let mut uris = base["login"]["uris"].as_array().cloned().unwrap_or_default();
+                if uris.is_empty() && edit_id.is_none() {
+                    // A new login starts with an empty website row; left empty, it is not saved.
+                    uris.push(json!({"uri": "", "match": null}));
+                }
                 for u in &uris {
                     rows.push(text(&format!("uri.{next_group}.uri"), "URI", Kind::Text, u["uri"].as_str().unwrap_or("")));
                     rows.push(choice(&format!("uri.{next_group}.match"), "Match", match_opts(), &u["match"]));
@@ -230,7 +239,18 @@ impl Form {
     fn push_field(rows: &mut Vec<Row>, n: usize, name: &str, ty: &Value, value: &str) {
         rows.push(text(&format!("cf.{n}.name"), "Field name", Kind::Text, name));
         rows.push(choice(&format!("cf.{n}.type"), "Field type", field_type_opts(ty == &json!(3)), ty));
-        rows.push(text(&format!("cf.{n}.value"), "Field value", Kind::Text, value));
+        rows.push(text(&format!("cf.{n}.value"), "Field value", value_kind(ty), value));
+    }
+
+    /// After a custom field's type changed, mask or unmask its value to match.
+    fn retype_field(&mut self, type_row: usize) {
+        let Some(g) = self.rows[type_row].key.strip_prefix("cf.").and_then(|k| k.strip_suffix(".type")) else { return };
+        let kind = value_kind(&self.rows[type_row].opts[self.rows[type_row].sel].1);
+        let key = format!("cf.{g}.value");
+        if let Some(r) = self.rows.iter_mut().find(|r| r.key == key) {
+            r.kind = kind;
+            r.revealed = false;
+        }
     }
 
     fn focusable(&self, i: usize) -> bool {
@@ -324,6 +344,7 @@ impl Form {
             Kind::Choice if !r.opts.is_empty() => {
                 r.sel = (r.sel as isize + delta).rem_euclid(r.opts.len() as isize) as usize;
                 self.dirty = true;
+                self.retype_field(i);
             }
             Kind::Bool => {
                 r.sel = 1 - r.sel;
@@ -517,6 +538,40 @@ mod tests {
         let v = f.to_value();
         assert_eq!(v["login"]["uris"].as_array().unwrap().len(), 1);
         assert_eq!(v["login"]["uris"][0]["uri"], "https://two.example.com");
+    }
+
+    #[test]
+    fn hidden_field_values_are_masked() {
+        let mut v = login();
+        v["fields"] = json!([{"name": "pin", "value": "1234", "type": 1, "linkedId": null}]);
+        let mut f = Form::new(1, v.clone(), &[], Some("1".into()));
+        let kind = |f: &Form| f.rows.iter().find(|r| r.key == "cf.0.value").unwrap().kind;
+        assert_eq!(kind(&f), Kind::Secret);
+        // Text: shown; Hidden again: masked. The saved item is unchanged by the masking.
+        f.focus = f.rows.iter().position(|r| r.key == "cf.0.type").unwrap();
+        f.key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(kind(&f), Kind::Text);
+        f.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(kind(&f), Kind::Secret);
+        assert_eq!(f.to_value(), v);
+    }
+
+    #[test]
+    fn new_login_starts_with_a_website_row() {
+        let mut f = Form::new(1, model::blank(1), &[], None);
+        assert!(f.rows.iter().any(|r| r.key == "uri.0.uri"));
+        assert!(!f.dirty);
+        f.set_text("name", "Site");
+        assert_eq!(f.to_value()["login"]["uris"], json!([]));
+        f.set_text("uri.0.uri", "https://example.com");
+        assert_eq!(f.to_value()["login"]["uris"][0]["uri"], "https://example.com");
+        // Ctrl+N adds the next row after it.
+        f.add_uri();
+        assert!(f.rows.iter().any(|r| r.key == "uri.1.uri"));
+        // Editing a saved login with no websites adds no row.
+        let mut saved = login();
+        saved["login"]["uris"] = json!([]);
+        assert!(!Form::new(1, saved, &[], Some("1".into())).rows.iter().any(|r| r.key.starts_with("uri.")));
     }
 
     #[test]
