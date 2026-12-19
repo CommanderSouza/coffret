@@ -1,4 +1,4 @@
-//! Local TOTP (RFC 6238) from a stored secret or `otpauth://` URI.
+//! Local TOTP (RFC 6238) from a stored secret, an `otpauth://` URI or a `steam://` secret.
 
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
@@ -9,7 +9,12 @@ pub struct Params {
     pub digits: u32,
     pub period: u64,
     pub algo: String,
+    /// Steam Guard: five characters from Steam's own alphabet instead of digits.
+    pub steam: bool,
 }
+
+/// The characters of a Steam Guard code, as in Bitwarden.
+const STEAM_CHARS: &[u8] = b"23456789BCDFGHJKMNPQRTVWXY";
 
 /// Lenient like Bitwarden's own parser: case is ignored and any character outside the
 /// base32 alphabet (spaces, dashes, padding, stray punctuation) is skipped.
@@ -68,8 +73,9 @@ fn query_param(q: &str, key: &str) -> Option<String> {
 
 pub fn parse(stored: &str) -> Result<Params, String> {
     let s = stored.trim();
-    if s.to_ascii_lowercase().starts_with("steam://") {
-        return Err("Steam codes are not supported".into());
+    if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("steam://")) {
+        let secret = base32_decode(&s[8..]).ok_or("invalid Steam secret")?;
+        return Ok(Params { secret, digits: 5, period: 30, algo: "SHA1".into(), steam: true });
     }
     let (secret_str, digits, period, algo) = if s.to_ascii_lowercase().starts_with("otpauth://") {
         let q = s.split_once('?').map(|x| x.1).unwrap_or("");
@@ -90,7 +96,7 @@ pub fn parse(stored: &str) -> Result<Params, String> {
     if !(1..=10).contains(&digits) || period == 0 {
         return Err("invalid TOTP parameters".into());
     }
-    Ok(Params { secret, digits, period, algo })
+    Ok(Params { secret, digits, period, algo, steam: false })
 }
 
 fn hmac_bytes(algo: &str, key: &[u8], msg: &[u8]) -> Result<Vec<u8>, String> {
@@ -117,6 +123,15 @@ pub fn code_at(p: &Params, unix: u64) -> Result<String, String> {
         | ((h[off + 1] as u32) << 16)
         | ((h[off + 2] as u32) << 8)
         | h[off + 3] as u32;
+    if p.steam {
+        let mut full = bin & 0x7fff_ffff;
+        let mut code = String::new();
+        for _ in 0..p.digits {
+            code.push(STEAM_CHARS[full as usize % STEAM_CHARS.len()] as char);
+            full /= STEAM_CHARS.len() as u32;
+        }
+        return Ok(code);
+    }
     let modulus = 10u64.pow(p.digits);
     Ok(format!("{:0width$}", bin as u64 % modulus, width = p.digits as usize))
 }
@@ -159,7 +174,30 @@ mod tests {
         assert_eq!(code_at(&p, 59).unwrap(), "94287082");
         assert!(parse("gezd gnbv").is_ok());
         assert!(parse("!!! 0189").is_err());
-        assert!(parse("steam://ABC").is_err());
+        assert!(parse("ééééé").is_err());
+    }
+
+    /// The cases of Bitwarden's own TOTP tests (sdk-internal, bitwarden-vault/src/totp.rs),
+    /// at 2023-01-01T00:00:00Z.
+    #[test]
+    fn same_codes_as_bitwarden() {
+        let t = 1_672_531_200;
+        for (key, want) in [
+            ("WQIQ25BRKZYCJVYP", "194506"),
+            ("wqiq25brkzycjvyp", "194506"),
+            ("PIUDISEQYA", "829846"),
+            ("PIUDISEQYA======", "829846"),
+            ("PIUD1IS!EQYA=", "829846"),
+            ("steam://HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ", "7W6CJ"),
+            ("StEam://HXDMVJECJJWSRB3HWIZR4IFUGFTMXBOZ", "7W6CJ"),
+            ("steam://ABCD123", "N26DF"),
+            ("ddfdf", "932653"),
+            ("HJSGFJHDFDJDJKSDFD", "000034"),
+            ("xvdsfasdfasdasdghsgsdfg", "403786"),
+            ("KAKFJWOSFJ12NWL", "093430"),
+        ] {
+            assert_eq!(current(key, t).unwrap().0, want, "{key}");
+        }
     }
 
     #[test]

@@ -705,7 +705,8 @@ fn draw_detail(f: &mut Frame, app: &mut App, area: Rect) {
         let shown = if r.secret && !app.is_revealed(item.id(), &r.key) {
             "••••••••••".to_string()
         } else {
-            r.value.clone()
+            // The terminal would drop a tab; keep the gap it makes in notes.
+            r.value.replace('\t', "    ")
         };
         let mut chunks: Vec<String> = vec![];
         for part in shown.split('\n') {

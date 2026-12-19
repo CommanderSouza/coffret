@@ -268,10 +268,16 @@ fn match_name(m: &Value) -> &'static str {
     }
 }
 
+/// A date and time from the vault, which keeps them in UTC, as "2026-11-20 10:00 UTC".
 pub fn date(v: &Value) -> String {
     v.as_str()
-        .map(|d| d.replace('T', " ").chars().take(16).collect())
+        .filter(|d| d.len() >= 16)
+        .map(|d| format!("{} UTC", d.replace('T', " ").chars().take(16).collect::<String>()))
         .unwrap_or_default()
+}
+
+fn day(v: &Value) -> String {
+    v.as_str().map(|d| d.chars().take(10).collect()).unwrap_or_default()
 }
 
 /// Every field of an item as detail rows. `totp` is the live code and seconds left, if any.
@@ -350,7 +356,12 @@ pub fn details(item: &Item, totp: Option<Result<(String, u64), String>>, folder:
                 Some(Ok((code, left))) => rows.push(Detail {
                     key: "totp".into(),
                     label: "One-time code".into(),
-                    value: format!("{} {}  {left:>2}s", &code[..code.len() / 2], &code[code.len() / 2..]),
+                    // Digits read better in two groups; Steam's letters stay as one word.
+                    value: if code.bytes().all(|b| b.is_ascii_digit()) {
+                        format!("{} {}  {left:>2}s", &code[..code.len() / 2], &code[code.len() / 2..])
+                    } else {
+                        format!("{code}  {left:>2}s")
+                    },
                     secret: false,
                     copy: Some(code),
                 }),
@@ -398,13 +409,27 @@ pub fn details(item: &Item, totp: Option<Result<(String, u64), String>>, folder:
             rows.push(Detail { key: format!("cf.{n}"), label, value, secret, copy });
         }
     }
+    // Files are listed only; the Bitwarden apps open them.
+    if let Some(files) = r["attachments"].as_array() {
+        for (n, a) in files.iter().enumerate() {
+            let name = a["fileName"].as_str().unwrap_or("");
+            let size = a["sizeName"].as_str().unwrap_or("");
+            rows.push(Detail {
+                key: format!("att.{n}"),
+                label: if n == 0 { "Attachment".into() } else { format!("Attachment {}", n + 1) },
+                value: if size.is_empty() { name.into() } else { format!("{name} ({size})") },
+                secret: false,
+                copy: None,
+            });
+        }
+    }
     p!("notes", "Notes", item.notes(), false);
     if let Some(h) = r["passwordHistory"].as_array() {
         for (n, e) in h.iter().enumerate() {
             let pw = e["password"].as_str().unwrap_or("");
             rows.push(Detail {
                 key: format!("hist.{n}"),
-                label: format!("Old password {}", date(&e["lastUsedDate"])),
+                label: format!("Old pw {}", day(&e["lastUsedDate"])),
                 value: pw.into(),
                 secret: true,
                 copy: Some(pw.into()),
@@ -477,5 +502,22 @@ mod tests {
         assert!(pw.secret);
         assert!(rows.iter().any(|r| r.key == "uri.0" && r.value.contains("default")));
         assert!(rows.iter().any(|r| r.key == "folder" && r.value == "Banking"));
+    }
+
+    #[test]
+    fn attachments_dates_and_steam_codes() {
+        let mut i = login();
+        i.raw["attachments"] = json!([{"id": "a", "fileName": "scan.pdf", "sizeName": "1.2 MB"}]);
+        i.raw["revisionDate"] = json!("2026-11-20T10:00:00.000Z");
+        i.raw["passwordHistory"] = json!([{"lastUsedDate": "2026-09-01T00:00:00.000Z", "password": "old"}]);
+        i.raw["login"]["totp"] = json!("steam://ABCD123");
+        let rows = details(&i, Some(Ok(("N26DF".into(), 7))), "");
+        let get = |k: &str| rows.iter().find(|r| r.key == k).unwrap();
+        assert_eq!(get("att.0").value, "scan.pdf (1.2 MB)");
+        assert!(get("att.0").copy.is_none());
+        assert_eq!(get("modified").value, "2026-11-20 10:00 UTC");
+        assert_eq!(get("hist.0").label, "Old pw 2026-09-01");
+        assert_eq!(get("totp").value, "N26DF   7s");
+        assert_eq!(get("totp").copy.as_deref(), Some("N26DF"));
     }
 }

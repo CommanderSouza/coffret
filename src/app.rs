@@ -1244,7 +1244,10 @@ impl App {
                 Focus::List => self.focus = Focus::Side,
                 Focus::Side => {}
             },
-            KeyCode::Char('u') => self.copy_field("username"),
+            KeyCode::Char('u') => {
+                let id_user = self.detail_rows().iter().any(|r| r.key == "id.username");
+                self.copy_field(if id_user { "id.username" } else { "username" })
+            }
             KeyCode::Char('p') => self.copy_field("password"),
             KeyCode::Char('t') => self.copy_field("totp"),
             KeyCode::Char('l') => self.copy_field("uri.0"),
@@ -1253,7 +1256,8 @@ impl App {
                 let idx = if self.focus == Focus::Detail {
                     self.detail_sel
                 } else {
-                    rows.iter().position(|r| r.key == "password").unwrap_or(0)
+                    // The first hidden field: the password, a card number, a private key…
+                    rows.iter().position(|r| r.secret).unwrap_or(0)
                 };
                 self.reveal(idx);
             }
