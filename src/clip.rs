@@ -34,17 +34,24 @@ pub fn copy(value: &str) -> Result<(), String> {
 /// Schedule the clear in a detached shell so it still happens if Coffret quits. The value
 /// travels in the child's environment, never on a command line.
 pub fn schedule_clear(value: &str) {
+    let _ = clear_command(value, CLEAR_AFTER_SECS).spawn();
+}
+
+/// The shell that clears the clipboard after `secs` if it still holds `value`. Both sides go
+/// through `$(…)`, which drops trailing newlines, so values that end in one (SSH private keys,
+/// notes) are recognised too.
+fn clear_command(value: &str, secs: u64) -> Command {
     let script = format!(
-        "sleep {CLEAR_AFTER_SECS}; cur=$(wl-paste --no-newline 2>/dev/null) || exit 0; \
-         [ \"$cur\" = \"$COFFRET_CLIP\" ] && wl-copy --clear"
+        "sleep {secs}; cur=$(wl-paste --no-newline 2>/dev/null) || exit 0; \
+         want=$(printf '%s' \"$COFFRET_CLIP\"); [ \"$cur\" = \"$want\" ] && wl-copy --clear"
     );
-    let _ = Command::new("sh")
-        .args(["-c", &script])
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", &script])
         .env("COFFRET_CLIP", value)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    cmd
 }
 
 #[cfg(test)]
@@ -57,5 +64,29 @@ mod tests {
         assert!(should_clear(Some("hunter2\n"), "hunter2"));
         assert!(!should_clear(Some("something else"), "hunter2"));
         assert!(!should_clear(None, "hunter2"));
+    }
+
+    /// Runs the clear script against stand-in wl-paste and wl-copy that use files in a scratch
+    /// folder, never the real clipboard.
+    #[test]
+    fn clear_script_handles_trailing_newlines() {
+        let dir = std::env::temp_dir().join(format!("coffret-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip");
+        let cleared = dir.join("cleared");
+        std::fs::write(dir.join("wl-paste"), format!("#!/bin/sh\ncat '{}'\n", clip.display())).unwrap();
+        std::fs::write(dir.join("wl-copy"), format!("#!/bin/sh\ntouch '{}'\n", cleared.display())).unwrap();
+        for f in ["wl-paste", "wl-copy"] {
+            std::process::Command::new("chmod").arg("+x").arg(dir.join(f)).status().unwrap();
+        }
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+        for (held, copied, want) in [(key, key, true), ("other\n", key, false), ("pw", "pw", true)] {
+            let _ = std::fs::remove_file(&cleared);
+            std::fs::write(&clip, held).unwrap();
+            clear_command(copied, 0).env("PATH", &path).status().unwrap();
+            assert_eq!(cleared.exists(), want, "{held:?} vs {copied:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
