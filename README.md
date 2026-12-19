@@ -61,11 +61,11 @@ COFFRET_BW=tests/fake-bw cargo run   # try it on fake demo data, master password
 ## Arch package
 
 ```sh
-tar -czf packaging/arch/coffret-0.3.0.tar.gz \
-  --transform='s,^,coffret-0.3.0/,' --exclude=target \
+tar -czf packaging/arch/coffret-0.4.0.tar.gz \
+  --transform='s,^,coffret-0.4.0/,' --exclude=target \
   Cargo.toml Cargo.lock src assets LICENSE README.md
 PKGDEST="$PWD/dist" makepkg -D packaging/arch -Cf
-sudo pacman -U dist/coffret-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U dist/coffret-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 ## License
