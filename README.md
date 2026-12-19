@@ -1,6 +1,6 @@
 # Coffret
 
-Coffret is a terminal manager for a Bitwarden or Vaultwarden vault, in the Noctalia app family. It drives the official `bw` command line tool, so it can add, edit, move, favorite and delete every kind of item (logins, secure notes, cards, identities, SSH keys), manage folders and the trash, show one-time codes with a countdown, generate passwords, and make new Ed25519 SSH keys. *Coffret* is French for a small chest for valuables. The browser extension stays your autofill; Coffret is for managing.
+Coffret is a terminal manager for a Bitwarden or Vaultwarden vault, in the Noctalia app family. It drives the official `bw` command line tool, so it can add, edit, move, favorite and delete every kind of item (logins, secure notes, cards, identities, SSH keys), manage folders and the trash, show one-time codes with a countdown (Steam Guard codes too), generate passwords, and make new Ed25519 SSH keys. *Coffret* is French for a small chest for valuables. The browser extension stays your autofill; Coffret is for managing.
 
 ![Coffret](docs/screenshot.png)
 
@@ -28,11 +28,14 @@ The window has a sidebar (All items, Favorites, the item types, your folders, No
 | `s` | sync with the server |
 | `L` | lock now |
 | `?` or F1 | help |
-| `q` | quit |
+| `q` | quit (it waits while a change is being saved) |
+| Ctrl+C | quit at once |
 
 In a form: Tab or the arrows move, Ctrl+S saves, Esc cancels (it asks if you changed something), Ctrl+G fills a password field with a generated one (in a new SSH key, it makes another key; a saved key stays as it is), Ctrl+N adds a URL, Ctrl+F a custom field, Ctrl+D removes the URL or field under the cursor, Ctrl+R reveals a hidden value. Fields Coffret does not show are kept as they are when you save.
 
-The mouse works everywhere: a click selects a row or presses a button (including the key bar at the bottom and the copy and reveal buttons beside each field), and the wheel scrolls the panel under the pointer.
+The mouse works everywhere: a click selects a row or presses a button (including the key bar at the bottom and the copy and reveal buttons beside each field), and the wheel scrolls the panel under the pointer. While a window is open (a form, a question, the help), only that window takes clicks. Moving the pointer does not count as activity for the idle lock; clicks, the wheel and keys do.
+
+Coffret runs one sync or change at a time and says what it is waiting for. Attachments are listed with their size; open them in the Bitwarden apps. Dates and times are shown in UTC, as the vault keeps them. When the vault locks, Coffret forgets any sync or save still running and overwrites the decrypted items it held.
 
 In kitty, a login shows its website's icon above the details, taken from your server's icon service like the Bitwarden apps do (Vaultwarden's `/icons`, or `icons.bitwarden.net` for Bitwarden's cloud). Icons stay in memory and are dropped when the vault locks; items without an icon look as before.
 
@@ -78,5 +81,10 @@ Thanks to these open source projects:
 - [image](https://github.com/image-rs/image) (Apache-2.0 or MIT): decodes the website icons.
 - [kitty](https://github.com/kovidgoyal/kitty) (GPL-3.0): its graphics protocol draws the icons.
 - [ssh-key](https://github.com/RustCrypto/SSH) (Apache-2.0 or MIT): makes the SSH keys, in memory.
+- [RustCrypto hashes and MACs](https://github.com/RustCrypto) (`hmac`, `sha1`, `sha2`; Apache-2.0 or MIT): the one-time codes.
+- [zeroize](https://github.com/RustCrypto/utils) (Apache-2.0 or MIT): overwrites secrets in memory.
+- [serde_json](https://github.com/serde-rs/json) (Apache-2.0 or MIT): reads and writes bw's JSON.
+- [wl-clipboard](https://github.com/bugaevc/wl-clipboard) (GPL-3.0-or-later): the clipboard.
+- [curl](https://curl.se) (curl license): fetches the website icons.
 - [Bitwarden CLI](https://github.com/bitwarden/clients) (GPL-3.0): the backend that talks to the vault.
 - [Rossignol](https://git.disroot.org/souzaricardo/rossignol) (GPL-3.0-or-later, from Yututui under MIT): the look and the interaction patterns.

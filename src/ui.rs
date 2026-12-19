@@ -285,7 +285,7 @@ fn draw_overlay(f: &mut Frame, app: &mut App, area: Rect) {
             );
         }
         Overlay::Gen(g) => draw_gen(f, area, g),
-        Overlay::Help => draw_help(f, area),
+        Overlay::Help => draw_help(f, area, app.idle_timeout.as_secs()),
     }
     app.overlay = Some(ov);
 }
@@ -400,15 +400,20 @@ fn draw_gen(f: &mut Frame, area: Rect, g: &crate::app::GenState) {
     }
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
-    let rows: [(&str, &str); 25] = [
+fn draw_help(f: &mut Frame, area: Rect, idle_secs: u64) {
+    let idle = match idle_secs {
+        s if s < 60 => format!("after {s} idle seconds the session key is dropped"),
+        60..=119 => "after 1 idle minute the session key is dropped".to_string(),
+        s => format!("after {} idle minutes the session key is dropped", s / 60),
+    };
+    let rows: [(&str, &str); 26] = [
         ("↑↓ PgUp PgDn", "move in the focused panel"),
         ("Tab / ← →", "switch panel (sidebar, list, details)"),
         ("Enter", "go deeper; in details, copy the field"),
         ("/", "filter by name, user, URL or notes (Esc clears)"),
         ("u p t l", "copy username, password, one-time code, first URL"),
         ("r", "reveal or hide a hidden field"),
-        ("a", "add an item (login, note, card, identity)"),
+        ("a", "add an item (login, note, card, identity, SSH key)"),
         ("e", "edit the selected item"),
         ("d", "delete (moves to the trash, asks first)"),
         ("f", "toggle favorite"),
@@ -418,15 +423,16 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("D", "delete forever, in the trash (type delete)"),
         ("g", "password and passphrase generator"),
         ("s", "sync with the server"),
+        ("L", "lock now"),
         ("? F1", "this help"),
         ("q", "quit (the vault stays unlocked for other tools)"),
+        ("Ctrl+C", "quit at once, even while a change is being saved"),
         ("", ""),
         ("In a form", "Tab next, ^S save, Esc cancel, ^G generate (or a new SSH key)"),
         ("", "^N add URL, ^F add field, ^D remove, ^R reveal"),
-        ("", ""),
         ("Mouse", "click selects or presses a button, wheel scrolls"),
         ("Clipboard", "cleared after 30 s if unchanged"),
-        ("Lock", "after 10 idle minutes the session key is dropped"),
+        ("Lock", &idle),
     ];
     let r = centered(area, 84.min(area.width), (rows.len() as u16 + 2).min(area.height));
     f.render_widget(Clear, r);
@@ -446,16 +452,31 @@ fn draw_message(f: &mut Frame, area: Rect, title: &str, text: &str, _err: bool) 
 
 fn draw_fatal(f: &mut Frame, app: &App, area: Rect) {
     let Screen::Fatal(msg) = &app.screen else { return };
-    let lines = vec![
-        Line::from(Span::styled(format!("✗ {msg}"), Style::default().fg(Color::Red))),
-        Line::raw(""),
-        Line::from("Log in once in a terminal, then press r:"),
-        Line::from(Span::styled("  bw config server <your server url>", accent())),
-        Line::from(Span::styled("  bw login", accent())),
-    ];
-    let r = centered(area, 64, lines.len() as u16 + 2);
+    let mut lines = vec![Line::from(Span::styled(format!("✗ {msg}"), Style::default().fg(Color::Red))), Line::raw("")];
+    // The advice fits the problem: no bw at all, not logged in, or anything else bw said.
+    if msg.starts_with("cannot run") {
+        lines.push(Line::from("Install the Bitwarden CLI, then press r:"));
+        lines.push(Line::from(Span::styled("  sudo pacman -S bitwarden-cli", accent())));
+        lines.push(Line::from(Span::styled("  or set COFFRET_BW to the bw to run", muted())));
+    } else if msg.contains("not logged in") {
+        lines.push(Line::from("Log in once in a terminal, then press r:"));
+        lines.push(Line::from(Span::styled("  bw config server <your server url>", accent())));
+        lines.push(Line::from(Span::styled("  bw login", accent())));
+    } else {
+        lines.push(Line::from("This is what bw answered. Press r to try again."));
+    }
+    let w = 72.min(area.width);
+    let inner_w = w.saturating_sub(2).max(1) as usize;
+    let h: usize = lines.iter().map(|l| l.width().div_ceil(inner_w).max(1)).sum();
+    let r = centered(area, w, h as u16 + 2);
     f.render_widget(Clear, r);
-    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center).block(block("⚿ Coffret", true)), r);
+    f.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .block(block("⚿ Coffret", true)),
+        r,
+    );
 }
 
 fn draw_lock(f: &mut Frame, app: &App, area: Rect) {
