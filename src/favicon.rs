@@ -7,12 +7,15 @@
 use base64::Engine;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 /// Icon height in terminal rows.
 pub const ROWS: u16 = 3;
 /// Decoded icons larger than this are scaled down before they are sent to the terminal.
 const MAX_PX: u32 = 96;
+/// Icons are decoded only up to this size and memory; anything bigger counts as no icon.
+const DECODE_MAX_PX: u32 = 1024;
+const DECODE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A decoded icon: width, height and RGBA pixels.
 pub struct Rgba {
@@ -61,6 +64,7 @@ pub fn icon_url(server: &str, host: &str) -> String {
 fn download(url: &str) -> Option<Vec<u8>> {
     let mut child = Command::new("curl")
         .args(["--config", "-", "--silent", "--fail", "--location", "--max-time", "15", "--max-filesize", "2000000"])
+        .args(["--proto", "=https,http", "--proto-redir", "=https,http"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -77,16 +81,35 @@ fn download(url: &str) -> Option<Vec<u8>> {
 /// Fetch and decode the icon for `host`. None when the site has no icon: Vaultwarden then answers
 /// with a generic fallback image, recognised by comparing with its answer for an invalid host.
 pub fn fetch(server: &str, host: &str) -> Option<Rgba> {
-    static FALLBACK: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    // The fallback is asked for again until it arrives once: a failed first try (offline at
+    // start) would otherwise show the generic image as every site's icon for the whole session.
+    static FALLBACK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
     let bytes = download(&icon_url(server, host))?;
-    if FALLBACK.get_or_init(|| download(&icon_url(server, "invalid.invalid"))).as_ref() == Some(&bytes) {
+    let mut fb = FALLBACK.lock().unwrap_or_else(|e| e.into_inner());
+    if fb.is_none() {
+        *fb = download(&icon_url(server, "invalid.invalid"));
+    }
+    if fb.as_ref() == Some(&bytes) {
         return None;
     }
+    drop(fb);
     decode(&bytes)
 }
 
+/// Icons come from websites through the icon service: a tiny file can claim a huge size, so
+/// the decoder gets tight limits instead of the image crate's default of 512 MiB.
+fn read(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(DECODE_MAX_PX);
+    limits.max_image_height = Some(DECODE_MAX_PX);
+    limits.max_alloc = Some(DECODE_MAX_BYTES);
+    reader.limits(limits);
+    reader.decode()
+}
+
 fn decode(bytes: &[u8]) -> Option<Rgba> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let img = read(bytes).ok()?;
     if img.width() < 2 || img.height() < 2 {
         return None;
     }
@@ -168,6 +191,35 @@ mod tests {
         assert_eq!(icon_url("https://vault.disroot.org/", "a.io"), "https://vault.disroot.org/icons/a.io/icon.png");
         assert_eq!(icon_url("", "a.io"), "https://icons.bitwarden.net/a.io/icon.png");
         assert_eq!(icon_url("https://vault.bitwarden.eu", "a.io"), "https://icons.bitwarden.eu/a.io/icon.png");
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+
+    /// A real PNG, then the same file claiming to be 4000 × 4000 pixels (64 MB decoded).
+    #[test]
+    fn oversized_icons_are_refused() {
+        let mut png = vec![];
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let ok = decode(&png).unwrap();
+        assert_eq!((ok.w, ok.h), (16, 16));
+        // IHDR: length at 8, type at 12, width and height at 16..24, CRC at 29..33.
+        png[16..20].copy_from_slice(&4000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&4000u32.to_be_bytes());
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(matches!(read(&png), Err(image::ImageError::Limits(_))));
+        assert!(decode(&png).is_none());
     }
 
     #[test]
