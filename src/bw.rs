@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use zeroize::Zeroize;
 
 #[derive(Clone)]
 pub struct Bw {
@@ -18,7 +19,10 @@ pub struct Bw {
 }
 
 pub fn b64(json: &Value) -> String {
-    base64::engine::general_purpose::STANDARD.encode(json.to_string())
+    let mut text = json.to_string();
+    let out = base64::engine::general_purpose::STANDARD.encode(&text);
+    text.zeroize();
+    out
 }
 
 /// Options for `bw generate`.
@@ -123,10 +127,11 @@ impl Bw {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("cannot run `{}`: {e}", self.path))?;
-        if let Some(data) = input {
+        if let Some(mut data) = input {
             let mut si = child.stdin.take().expect("piped");
             std::thread::spawn(move || {
                 let _ = si.write_all(data.as_bytes());
+                data.zeroize();
             });
         }
         let mut so = child.stdout.take().expect("piped");
@@ -193,8 +198,10 @@ impl Bw {
     /// Items, folders and trash, as one JSON object `{items, folders, trash}`.
     pub fn load_all(&self, session: &str) -> Result<Value, String> {
         let get = |args: &[&str]| -> Result<Value, String> {
-            let o = self.run(args, Some(session), &[])?;
-            serde_json::from_str(o.trim()).map_err(|e| format!("bad bw output: {e}"))
+            let mut o = self.run(args, Some(session), &[])?;
+            let v = serde_json::from_str(o.trim()).map_err(|e| format!("bad bw output: {e}"));
+            o.zeroize();
+            v
         };
         let items = get(&["list", "items"])?;
         let folders = get(&["list", "folders"])?;

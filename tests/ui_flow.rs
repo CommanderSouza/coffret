@@ -165,3 +165,59 @@ fn add_an_ssh_key() {
     assert_eq!(item.raw["sshKey"]["publicKey"], second.as_str());
     assert!(item.raw["sshKey"]["privateKey"].as_str().unwrap().contains("OPENSSH PRIVATE KEY"));
 }
+
+fn unlocked() -> (App, Terminal<TestBackend>) {
+    let (mut app, mut term) = app();
+    pump(&mut app, &mut term, |a| matches!(a.screen, Screen::Lock));
+    for c in "demo".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Enter);
+    pump(&mut app, &mut term, |a| matches!(a.screen, Screen::Main) && a.busy.is_none());
+    (app, term)
+}
+
+fn notice(app: &App) -> String {
+    app.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default()
+}
+
+#[test]
+fn one_vault_job_at_a_time_and_none_after_a_lock() {
+    let (mut app, _term) = unlocked();
+    key(&mut app, KeyCode::Char('s'));
+    assert_eq!(app.vault_job(), Some("Syncing"));
+    // A second sync, or a write, waits for the first.
+    key(&mut app, KeyCode::Char('s'));
+    assert!(notice(&app).starts_with("Wait until"), "{}", notice(&app));
+    key(&mut app, KeyCode::Char('f'));
+    assert!(notice(&app).starts_with("Wait until"));
+    // Locking forgets the job; its answer must not bring the vault back.
+    key(&mut app, KeyCode::Char('L'));
+    assert!(app.busy.is_none() && app.vault_job().is_none());
+    let m = app.rx.recv_timeout(Duration::from_secs(15)).unwrap();
+    app.on_msg(m);
+    assert!(app.items.is_empty() && app.session.is_none());
+    assert!(matches!(app.screen, Screen::Lock));
+}
+
+#[test]
+fn generated_password_fills_the_field_that_asked() {
+    let (mut app, mut term) = unlocked();
+    let bank = app.view().iter().position(|i| i.name() == "Demo Bank").unwrap();
+    app.list_sel = bank;
+    key(&mut app, KeyCode::Char('e'));
+    let row = |a: &App, k: &str| match &a.overlay {
+        Some(Overlay::Form(f)) => f.rows.iter().find(|r| r.key == k).unwrap().input.text.clone(),
+        _ => panic!("no form"),
+    };
+    let Some(Overlay::Form(f)) = &mut app.overlay else { panic!("no form") };
+    let pw = f.rows.iter().position(|r| r.key == "login.password").unwrap();
+    f.set_focus(pw);
+    app.on_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+    // Move on before the password arrives.
+    key(&mut app, KeyCode::Up);
+    pump(&mut app, &mut term, |a| a.busy.is_none());
+    assert_ne!(row(&app, "login.password"), "correct-horse-1");
+    assert_eq!(row(&app, "login.username"), "demo.user@example.com");
+    assert!(matches!(app.overlay, Some(Overlay::Form(_))));
+}

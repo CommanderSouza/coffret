@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub enum Screen {
     /// Asking `bw status` at startup.
@@ -36,6 +36,8 @@ pub enum Tag {
 
 pub struct Msg {
     pub tag: Tag,
+    /// The job that sent it. A job forgotten by a lock has its answer dropped.
+    pub job: u64,
     pub res: Result<String, String>,
 }
 
@@ -163,6 +165,9 @@ pub struct App {
     pub lock_error: Option<String>,
     /// Label of the running background job, shown with a spinner.
     pub busy: Option<String>,
+    /// Running background jobs: id, kind and label. A lock forgets them all.
+    jobs: Vec<(u64, Tag, String)>,
+    next_job: u64,
     pub notice: Option<(String, NoticeKind, Instant)>,
     pub items: Vec<Item>,
     pub trash: Vec<Item>,
@@ -256,6 +261,8 @@ impl App {
             password: Input::default(),
             lock_error: None,
             busy: None,
+            jobs: vec![],
+            next_job: 1,
             notice: None,
             items: vec![],
             trash: vec![],
@@ -303,16 +310,47 @@ impl App {
     where
         F: FnOnce(&Bw) -> Result<String, String> + Send + 'static,
     {
+        let job = self.next_job;
+        self.next_job += 1;
+        self.jobs.push((job, tag, label.to_string()));
         self.busy = Some(label.to_string());
         let bw = self.bw.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = f(&bw);
-            let _ = tx.send(Msg { tag, res });
+            let _ = tx.send(Msg { tag, job, res });
         });
     }
 
+    /// The label of a running job that reads or writes the vault, if any. Only one runs at a
+    /// time, so two `bw` processes never change the same data at once.
+    pub fn vault_job(&self) -> Option<&str> {
+        self.jobs.iter().find(|(_, t, _)| *t != Tag::Gen).map(|(_, _, l)| l.as_str())
+    }
+
+    /// True (after telling the user) when a vault job is running and a new one must wait.
+    fn must_wait(&mut self) -> bool {
+        match self.vault_job().map(str::to_string) {
+            Some(l) => {
+                self.notify(format!("Wait until “{l}” finishes"), NoticeKind::Warn);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Forget a finished job. False when the job is unknown: its answer came after a lock.
+    fn finish_job(&mut self, job: u64) -> bool {
+        let Some(p) = self.jobs.iter().position(|(j, _, _)| *j == job) else { return false };
+        self.jobs.remove(p);
+        self.busy = self.jobs.last().map(|(_, _, l)| l.clone());
+        true
+    }
+
     pub fn check_status(&mut self) {
+        if self.vault_job().is_some() {
+            return;
+        }
         self.screen = Screen::Checking;
         self.spawn(Tag::Status, "Checking bw", |bw| bw.status().map(|v| v.to_string()));
     }
@@ -323,16 +361,17 @@ impl App {
 
     pub fn load(&mut self) {
         let Some(sess) = self.session_str() else { return };
-        self.spawn(Tag::Load, "Loading vault", move |bw| {
-            bw.load_all(&sess).map(|v| v.to_string())
-        });
+        self.spawn(Tag::Load, "Loading vault", move |bw| bw.load_all(&sess).map(model::into_text));
     }
 
     pub fn sync(&mut self) {
+        if self.must_wait() {
+            return;
+        }
         let Some(sess) = self.session_str() else { return };
         self.spawn(Tag::Sync, "Syncing", move |bw| {
             bw.sync(&sess)?;
-            bw.load_all(&sess).map(|v| v.to_string())
+            bw.load_all(&sess).map(model::into_text)
         });
     }
 
@@ -346,17 +385,24 @@ impl App {
             let key = bw.unlock(&pw)?;
             // Load right away so the vault shows up as soon as possible.
             let data = bw.load_all(&key)?;
-            Ok(serde_json::json!({"session": key, "data": data}).to_string())
+            Ok(model::into_text(serde_json::json!({"session": key, "data": data})))
         });
     }
 
     /// Forget the session key and every decrypted item, and go back to the lock screen.
     /// Never runs `bw lock`: other tools share the same bw data.
     pub fn lock(&mut self) {
+        // Answers from running jobs are dropped when they arrive; a write still finishes in bw.
+        self.jobs.clear();
+        self.busy = None;
         self.session = None;
         self.items.clear();
         self.trash.clear();
+        for f in self.folders.iter_mut() {
+            f.name.zeroize();
+        }
         self.folders.clear();
+        self.last_sync = None;
         self.password = Input::default();
         self.revealed.clear();
         self.overlay = None;
@@ -420,11 +466,13 @@ impl App {
         std::mem::take(&mut self.gfx)
     }
 
-    fn apply_data(&mut self, data: &Value) {
+    /// Take new vault data, then wipe it.
+    fn apply_data(&mut self, data: &mut Value) {
         let keep = self.selected().map(|i| i.id().to_string());
         self.items = model::parse_items(&data["items"]);
         self.trash = model::parse_items(&data["trash"]);
         self.folders = model::parse_folders(&data["folders"]);
+        model::wipe(data);
         if self.side_sel >= self.sides().len() {
             self.side_sel = 0;
         }
@@ -436,7 +484,13 @@ impl App {
     }
 
     pub fn on_msg(&mut self, m: Msg) {
-        self.busy = None;
+        if !self.finish_job(m.job) {
+            // The vault was locked while this job ran.
+            if let Ok(mut out) = m.res {
+                out.zeroize();
+            }
+            return;
+        }
         match (m.tag, m.res) {
             (Tag::Status, Ok(out)) => {
                 let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
@@ -451,10 +505,11 @@ impl App {
                 }
             }
             (Tag::Status, Err(e)) => self.screen = Screen::Fatal(e),
-            (Tag::Unlock, Ok(out)) => {
-                let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+            (Tag::Unlock, Ok(mut out)) => {
+                let mut v = model::parse_secret(&mut out);
                 self.session = v["session"].as_str().map(|s| Zeroizing::new(s.to_string()));
-                self.apply_data(&v["data"]);
+                self.apply_data(&mut v["data"]);
+                model::wipe(&mut v);
                 self.password = Input::default();
                 self.screen = Screen::Main;
                 self.item_changed();
@@ -465,21 +520,24 @@ impl App {
                 self.password = Input::default();
                 self.lock_error = Some(e);
             }
-            (Tag::Load, Ok(out)) | (Tag::Sync, Ok(out)) => {
-                let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
-                self.apply_data(&v);
+            (Tag::Load, Ok(mut out)) | (Tag::Sync, Ok(mut out)) => {
+                let mut v = model::parse_secret(&mut out);
+                self.apply_data(&mut v);
                 self.clamp_selection();
                 if m.tag == Tag::Sync {
                     self.last_sync = Some(now_hhmm());
                     self.notify("Synced", NoticeKind::Ok);
                 }
             }
-            (Tag::Write, Ok(out)) => {
-                let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
-                self.apply_data(&v);
+            (Tag::Write, Ok(mut out)) => {
+                let mut v = model::parse_secret(&mut out);
+                self.apply_data(&mut v);
                 self.clamp_selection();
                 self.item_changed();
-                self.overlay = None;
+                // Close the form that was saved; any other window stays open.
+                if matches!(&self.overlay, Some(Overlay::Form(f)) if f.saving) {
+                    self.overlay = None;
+                }
                 let ok = std::mem::take(&mut self.write_ok);
                 self.notify(ok, NoticeKind::Ok);
             }
@@ -493,17 +551,20 @@ impl App {
                 }
                 self.notify(format!("Failed: {e}"), NoticeKind::Error);
             }
-            (Tag::Gen, Ok(pw)) => {
+            (Tag::Gen, Ok(mut pw)) => {
                 if let Some(Overlay::Gen(g)) = &mut self.overlay {
-                    g.result = pw;
-                } else if let Some(Overlay::Form(f)) = &mut self.overlay {
-                    let r = &f.rows[f.focus];
-                    if r.kind == Kind::Secret {
-                        let key = r.key.clone();
-                        f.set_text(&key, &pw);
-                        f.rows[f.focus].revealed = true;
+                    g.result.zeroize();
+                    g.result = std::mem::take(&mut pw);
+                } else if let Some(Overlay::Form(f)) = &mut self.overlay
+                    && let Some(key) = f.gen_for.take()
+                {
+                    // Fill the field that asked, even if the focus has moved on since.
+                    f.set_text(&key, &pw);
+                    if let Some(r) = f.rows.iter_mut().find(|r| r.key == key) {
+                        r.revealed = true;
                     }
                 }
+                pw.zeroize();
             }
             (Tag::Gen, Err(e)) => self.notify(format!("Generator failed: {e}"), NoticeKind::Error),
             (Tag::Load, Err(e)) => self.notify(format!("Load failed: {e}"), NoticeKind::Error),
@@ -565,17 +626,22 @@ impl App {
         }
     }
 
-    /// Run a write against bw, then reload the vault. The overlay closes on success.
-    pub fn write<F>(&mut self, busy: &str, ok: &str, f: F)
+    /// Run a write against bw, then reload the vault. A saved form closes on success.
+    /// False when it could not start (another vault job is running, or the vault is locked).
+    pub fn write<F>(&mut self, busy: &str, ok: &str, f: F) -> bool
     where
         F: FnOnce(&Bw, &str) -> Result<(), String> + Send + 'static,
     {
-        let Some(sess) = self.session_str() else { return };
+        if self.must_wait() {
+            return false;
+        }
+        let Some(sess) = self.session_str() else { return false };
         self.write_ok = ok.to_string();
         self.spawn(Tag::Write, busy, move |bw| {
             f(bw, &sess)?;
-            bw.load_all(&sess).map(|v| v.to_string())
+            bw.load_all(&sess).map(model::into_text)
         });
+        true
     }
 
     fn open_add(&mut self) {
@@ -604,11 +670,10 @@ impl App {
             self.notify("The name cannot be empty", NoticeKind::Warn);
             return;
         }
-        f.saving = true;
-        match f.edit_id.clone() {
+        f.saving = match f.edit_id.clone() {
             Some(id) => self.write("Saving", "Saved", move |bw, s| bw.edit_item(s, &id, &v)),
             None => self.write("Saving", "Added", move |bw, s| bw.create_item(s, &v)),
-        }
+        };
     }
 
     fn overlay_key(&mut self, k: KeyEvent) {
@@ -633,6 +698,7 @@ impl App {
                                 }
                             }
                         } else if f.rows[f.focus].kind == Kind::Secret {
+                            f.gen_for = Some(f.rows[f.focus].key.clone());
                             let o = self.gen_opts.clone();
                             let sess = self.session_str();
                             self.spawn(Tag::Gen, "Generating", move |bw| bw.generate(sess.as_deref(), &o));
@@ -751,17 +817,22 @@ impl App {
         match p.purpose {
             PromptFor::NewFolder => self.write("Creating folder", "Folder created", move |bw, s| bw.create_folder(s, &name)),
             PromptFor::RenameFolder(id) => self.write("Renaming folder", "Folder renamed", move |bw, s| bw.rename_folder(s, &id, &name)),
-        }
+        };
     }
 
     fn run_act(&mut self, a: Act) {
         match a {
             Act::Discard(_) => {}
-            Act::Trash(id) => self.write("Deleting", "Moved to the trash", move |bw, s| bw.delete_item(s, &id, false)),
-            Act::Purge(id) => self.write("Deleting forever", "Deleted forever", move |bw, s| bw.delete_item(s, &id, true)),
+            Act::Trash(id) => {
+                self.write("Deleting", "Moved to the trash", move |bw, s| bw.delete_item(s, &id, false));
+            }
+            Act::Purge(id) => {
+                self.write("Deleting forever", "Deleted forever", move |bw, s| bw.delete_item(s, &id, true));
+            }
             Act::DeleteFolder(id) => {
-                self.side_sel = 0;
-                self.write("Deleting folder", "Folder deleted", move |bw, s| bw.delete_folder(s, &id))
+                if self.write("Deleting folder", "Folder deleted", move |bw, s| bw.delete_folder(s, &id)) {
+                    self.side_sel = 0;
+                }
             }
         }
     }
@@ -1126,7 +1197,13 @@ impl App {
         }
         let page = self.page();
         match k.code {
-            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('q') => {
+                if self.jobs.iter().any(|(_, t, _)| *t == Tag::Write) {
+                    self.notify("A change is still being saved; quit when it is done (Ctrl+C quits now)", NoticeKind::Warn);
+                } else {
+                    self.quit = true;
+                }
+            }
             KeyCode::Char('/') => {
                 self.filtering = true;
                 self.focus = Focus::List;

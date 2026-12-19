@@ -2,6 +2,7 @@
 //! drops a field Coffret does not know about.
 
 use serde_json::{Value, json};
+use zeroize::Zeroize;
 
 pub const LOGIN: u8 = 1;
 pub const NOTE: u8 = 2;
@@ -12,6 +13,41 @@ pub const SSH: u8 = 5;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub raw: Value,
+}
+
+/// Decrypted items are overwritten when they are dropped, copies included, so the vault does not
+/// linger in freed memory after a lock.
+impl Drop for Item {
+    fn drop(&mut self) {
+        wipe(&mut self.raw);
+    }
+}
+
+/// Overwrite every string in a JSON value (keys too) with zeros and empty it.
+pub fn wipe(v: &mut Value) {
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(a) => {
+            a.iter_mut().for_each(wipe);
+            a.clear();
+        }
+        Value::Object(m) => {
+            let mut entries: Vec<(String, Value)> = std::mem::take(m).into_iter().collect();
+            for (k, val) in entries.iter_mut() {
+                k.zeroize();
+                wipe(val);
+            }
+        }
+        _ => {}
+    }
+    *v = Value::Null;
+}
+
+/// A JSON value as text, with the value wiped afterwards.
+pub fn into_text(mut v: Value) -> String {
+    let s = v.to_string();
+    wipe(&mut v);
+    s
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +164,13 @@ pub fn matches(item: &Item, query: &str) -> bool {
         || item.uris().iter().any(|u| hay(u))
 }
 
+/// Parse JSON text that holds vault data, then wipe the text.
+pub fn parse_secret(text: &mut String) -> Value {
+    let v = serde_json::from_str(text).unwrap_or(Value::Null);
+    text.zeroize();
+    v
+}
+
 pub fn parse_items(v: &Value) -> Vec<Item> {
     let mut out: Vec<Item> = v
         .as_array()
@@ -189,6 +232,15 @@ pub struct Detail {
     pub value: String,
     pub secret: bool,
     pub copy: Option<String>,
+}
+
+impl Drop for Detail {
+    fn drop(&mut self) {
+        self.value.zeroize();
+        if let Some(c) = &mut self.copy {
+            c.zeroize();
+        }
+    }
 }
 
 fn push(rows: &mut Vec<Detail>, key: &str, label: &str, value: &str, secret: bool) {
@@ -381,6 +433,16 @@ mod tests {
                     "uris": [{"uri": "https://bank.example.com", "match": null}]},
                 "x-unknown": {"keep": true}}),
         }
+    }
+
+    #[test]
+    fn wipe_empties_everything() {
+        let mut v = json!({"a": ["secret", {"b": "more"}], "n": 1});
+        wipe(&mut v);
+        assert!(v.is_null());
+        let mut t = String::from(r#"{"items": [{"name": "x"}]}"#);
+        let v = parse_secret(&mut t);
+        assert!(t.is_empty() && v["items"][0]["name"] == "x");
     }
 
     #[test]

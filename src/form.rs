@@ -38,6 +38,8 @@ pub struct Form {
     pub off: usize,
     pub dirty: bool,
     pub saving: bool,
+    /// The field a running password generation will fill.
+    pub gen_for: Option<String>,
     next_group: usize,
 }
 
@@ -222,7 +224,7 @@ impl Form {
             Self::push_field(&mut rows, n, f["name"].as_str().unwrap_or(""), &f["type"], f["value"].as_str().unwrap_or(""));
         }
         let title = if edit_id.is_some() { format!("Edit {}", model::type_name(kind).to_lowercase()) } else { format!("New {}", model::type_name(kind).to_lowercase()) };
-        Form { title, edit_id, kind, base, rows, focus: 0, off: 0, dirty: false, saving: false, next_group }
+        Form { title, edit_id, kind, base, rows, focus: 0, off: 0, dirty: false, saving: false, gen_for: None, next_group }
     }
 
     fn push_field(rows: &mut Vec<Row>, n: usize, name: &str, ty: &Value, value: &str) {
