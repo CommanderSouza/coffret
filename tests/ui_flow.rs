@@ -221,3 +221,32 @@ fn generated_password_fills_the_field_that_asked() {
     assert_eq!(row(&app, "login.username"), "demo.user@example.com");
     assert!(matches!(app.overlay, Some(Overlay::Form(_))));
 }
+
+#[test]
+fn panels_behind_a_window_take_no_clicks() {
+    let (mut app, mut term) = unlocked();
+    app.focus = Focus::Detail;
+    key(&mut app, KeyCode::Char('?'));
+    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+    assert!(matches!(app.overlay, Some(Overlay::Help)));
+    let sel = app.list_sel;
+    app.notice = None;
+    for want in [Hit::Copy(1), Hit::Reveal(1), Hit::Row(1)] {
+        if let Some((r, _)) = app.hits.iter().find(|(_, h)| *h == want).cloned() {
+            click(&mut app, r.x, r.y);
+        }
+    }
+    assert!(app.notice.is_none() && app.revealed.is_empty() && app.list_sel == sel);
+    assert!(matches!(app.overlay, Some(Overlay::Help)));
+}
+
+#[test]
+fn pointer_moves_do_not_count_as_activity() {
+    let (mut app, _term) = unlocked();
+    let old = Instant::now() - Duration::from_secs(60);
+    app.last_activity = old;
+    app.on_mouse(MouseEvent { kind: MouseEventKind::Moved, column: 3, row: 3, modifiers: KeyModifiers::NONE });
+    assert_eq!(app.last_activity, old);
+    app.on_mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: 3, row: 3, modifiers: KeyModifiers::NONE });
+    assert!(app.last_activity > old);
+}

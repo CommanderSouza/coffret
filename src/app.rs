@@ -1277,7 +1277,11 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, m: MouseEvent) {
-        self.last_activity = Instant::now();
+        // Only clicks and the wheel count as activity: the terminal also reports every pointer
+        // move over the window, which must not keep the vault unlocked.
+        if matches!(m.kind, MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
+            self.last_activity = Instant::now();
+        }
         if !matches!(self.screen, Screen::Main | Screen::Lock | Screen::Fatal(_)) {
             return;
         }
@@ -1285,6 +1289,12 @@ impl App {
         match m.kind {
             MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
                 let hit = self.hits.iter().rev().find(|(r, _)| inside(r)).map(|(_, h)| h.clone());
+                // With a window open, the panels behind it do not take clicks: a click there
+                // would copy, reveal or select something the user cannot see.
+                let hit = hit.filter(|h| {
+                    self.overlay.is_none()
+                        || !matches!(h, Hit::Side(_) | Hit::Row(_) | Hit::Detail(_) | Hit::Copy(_) | Hit::Reveal(_))
+                });
                 match hit {
                     Some(Hit::Key(code, mods)) => self.on_key(KeyEvent::new(code, mods)),
                     Some(Hit::Side(i)) => {
