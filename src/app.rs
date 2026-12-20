@@ -32,6 +32,8 @@ pub enum Tag {
     /// A write; on success the vault is reloaded and the result is the new data.
     Write,
     Gen,
+    /// Checks the master password asked by a protected item.
+    Verify,
 }
 
 pub struct Msg {
@@ -104,6 +106,21 @@ pub struct Prompt {
     pub purpose: PromptFor,
 }
 
+/// What to do once the master password of a protected item is accepted.
+pub enum Then {
+    Copy(String),
+    Reveal(String),
+    Edit,
+}
+
+/// The master password asked before a protected item shows its secrets.
+pub struct Reprompt {
+    pub input: Input,
+    pub item_id: String,
+    pub then: Then,
+    pub error: Option<String>,
+}
+
 pub struct GenState {
     pub opts: GenOpts,
     pub result: String,
@@ -118,6 +135,7 @@ pub enum Overlay {
     Confirm(Confirm),
     Chooser(Chooser),
     Prompt(Prompt),
+    Reprompt(Reprompt),
     Help,
 }
 
@@ -193,6 +211,8 @@ pub struct App {
     pub filtering: bool,
     /// Revealed hidden fields, as "item id:field key".
     pub revealed: HashSet<String>,
+    /// The protected item whose master password was entered; it stays open until another item is selected.
+    granted: Option<String>,
     pub overlay: Option<Overlay>,
     pub gen_opts: GenOpts,
     write_ok: String,
@@ -286,6 +306,7 @@ impl App {
             filter: Input::default(),
             filtering: false,
             revealed: HashSet::new(),
+            granted: None,
             overlay: None,
             gen_opts: GenOpts::default(),
             write_ok: String::new(),
@@ -325,7 +346,7 @@ impl App {
     /// The label of a running job that reads or writes the vault, if any. Only one runs at a
     /// time, so two `bw` processes never change the same data at once.
     pub fn vault_job(&self) -> Option<&str> {
-        self.jobs.iter().find(|(_, t, _)| *t != Tag::Gen).map(|(_, _, l)| l.as_str())
+        self.jobs.iter().find(|(_, t, _)| !matches!(t, Tag::Gen | Tag::Verify)).map(|(_, _, l)| l.as_str())
     }
 
     /// True (after telling the user) when a vault job is running and a new one must wait.
@@ -405,6 +426,7 @@ impl App {
         self.last_sync = None;
         self.password = Input::default();
         self.revealed.clear();
+        self.granted = None;
         self.overlay = None;
         self.filter = Input::default();
         self.filtering = false;
@@ -566,6 +588,26 @@ impl App {
                 }
                 pw.zeroize();
             }
+            (Tag::Verify, Ok(_)) => {
+                if let Some(Overlay::Reprompt(r)) = self.overlay.take() {
+                    self.granted = Some(r.item_id.clone());
+                    match r.then {
+                        Then::Copy(key) => self.copy_field(&key),
+                        Then::Reveal(key) => self.reveal_key(&key),
+                        Then::Edit => self.open_edit(),
+                    }
+                }
+            }
+            (Tag::Verify, Err(e)) => {
+                if let Some(Overlay::Reprompt(r)) = &mut self.overlay {
+                    r.input = Input::default();
+                    r.error = Some(if e.to_lowercase().contains("invalid master password") {
+                        "Wrong master password".into()
+                    } else {
+                        e
+                    });
+                }
+            }
             (Tag::Gen, Err(e)) => self.notify(format!("Generator failed: {e}"), NoticeKind::Error),
             (Tag::Load, Err(e)) => self.notify(format!("Load failed: {e}"), NoticeKind::Error),
             (Tag::Sync, Err(e)) => self.notify(format!("Sync failed: {e}"), NoticeKind::Error),
@@ -660,6 +702,10 @@ impl App {
             return;
         }
         let Some(item) = self.selected() else { return };
+        if self.is_locked(&item) {
+            self.ask_password(&item, Then::Edit);
+            return;
+        }
         let f = Form::new(item.kind(), item.raw.clone(), &self.folders, Some(item.id().to_string()));
         self.overlay = Some(Overlay::Form(Box::new(f)));
     }
@@ -769,6 +815,30 @@ impl App {
                 _ => {
                     p.input.key(k);
                     self.overlay = Some(Overlay::Prompt(p));
+                }
+            },
+            Overlay::Reprompt(mut r) => match k.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => {
+                    if !r.input.is_empty() && !self.must_wait() {
+                        let pw = Zeroizing::new(r.input.text.clone());
+                        r.error = None;
+                        self.spawn(Tag::Verify, "Checking password", move |bw| {
+                            // The new session key is not needed: only whether bw accepts the password.
+                            bw.unlock(&pw).map(|mut key| {
+                                key.zeroize();
+                                String::new()
+                            })
+                        });
+                    }
+                    self.overlay = Some(Overlay::Reprompt(r));
+                }
+                _ => {
+                    if !self.jobs.iter().any(|(_, t, _)| *t == Tag::Verify) {
+                        r.error = None;
+                        r.input.key(k);
+                    }
+                    self.overlay = Some(Overlay::Reprompt(r));
                 }
             },
             Overlay::Gen(g) => self.gen_key(g, k),
@@ -1065,7 +1135,25 @@ impl App {
                 .unwrap_or(0);
             crate::totp::current(item.totp(), now)
         });
-        model::details(&item, totp, &self.folder_name(item.folder_id()))
+        let mut rows = model::details(&item, totp, &self.folder_name(item.folder_id()));
+        if self.is_locked(&item) {
+            model::lock_rows(&mut rows);
+        }
+        rows
+    }
+
+    /// True for an item that asks for the master password and has not been unlocked yet.
+    pub fn is_locked(&self, item: &Item) -> bool {
+        item.reprompt() && self.granted.as_deref() != Some(item.id())
+    }
+
+    fn ask_password(&mut self, item: &Item, then: Then) {
+        self.overlay = Some(Overlay::Reprompt(Reprompt {
+            input: Input::default(),
+            item_id: item.id().to_string(),
+            then,
+            error: None,
+        }));
     }
 
     pub fn is_revealed(&self, item_id: &str, key: &str) -> bool {
@@ -1084,6 +1172,9 @@ impl App {
     }
 
     fn item_changed(&mut self) {
+        if self.selected().is_none_or(|i| self.granted.as_deref() != Some(i.id())) {
+            self.granted = None;
+        }
         self.detail_sel = self.detail_rows().iter().position(|r| r.copy.is_some()).unwrap_or(0);
         self.detail_off = 0;
         self.revealed.clear();
@@ -1109,6 +1200,9 @@ impl App {
     fn copy_field(&mut self, key: &str) {
         let rows = self.detail_rows();
         if let Some(r) = rows.iter().find(|r| r.key == key) {
+            if r.secret && self.protected(Then::Copy(key.to_string())) {
+                return;
+            }
             let (label, v) = (r.label.to_lowercase(), r.copy.clone().unwrap_or_default());
             self.copy(&label, &v);
         } else {
@@ -1119,16 +1213,41 @@ impl App {
     fn copy_selected_detail(&mut self, idx: usize) {
         let rows = self.detail_rows();
         if let Some(r) = rows.get(idx)
+            && r.copy.is_some()
             && let Some(v) = r.copy.clone()
         {
+            if r.secret && self.protected(Then::Copy(r.key.clone())) {
+                return;
+            }
             self.copy(&r.label.to_lowercase(), &v);
         }
     }
 
+    /// Asks for the master password when the selected item is locked and the row is one of its
+    /// protected rows. True when it asked (the action then runs once the password is accepted).
+    fn protected(&mut self, then: Then) -> bool {
+        let Some(item) = self.selected() else { return false };
+        if !self.is_locked(&item) {
+            return false;
+        }
+        self.ask_password(&item, then);
+        true
+    }
+
     fn reveal(&mut self, idx: usize) {
-        let Some(item) = self.selected() else { return };
         let rows = self.detail_rows();
         if let Some(r) = rows.get(idx).filter(|r| r.secret) {
+            let key = r.key.clone();
+            if !self.protected(Then::Reveal(key.clone())) {
+                self.reveal_key(&key);
+            }
+        }
+    }
+
+    fn reveal_key(&mut self, key: &str) {
+        let Some(item) = self.selected() else { return };
+        let rows = self.detail_rows();
+        if let Some(r) = rows.iter().find(|r| r.key == key).filter(|r| r.secret) {
             let k = format!("{}:{}", item.id(), r.key);
             if !self.revealed.remove(&k) {
                 self.revealed.insert(k);

@@ -51,7 +51,7 @@ def seed():
                      {"name": "Customer id", "value": "12345", "type": 0, "linkedId": None},
                      {"name": "Trusted", "value": "true", "type": 2, "linkedId": None}],
              passwordHistory=[{"lastUsedDate": "2026-09-01T00:00:00.000Z", "password": "old-pass-0"}]),
-        item(1, "Example Mail", folderId=f_work,
+        item(1, "Example Mail", folderId=f_work, reprompt=1,
              login={"username": "someone@example.com", "password": "mail-secret-2", "totp": None,
                     "uris": [{"match": None, "uri": "https://mail.example.com"}]}),
         item(1, "Demo Forum", login={"username": "forum_user", "password": "forum-pw-3", "totp": None,

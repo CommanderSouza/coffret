@@ -102,6 +102,10 @@ impl Item {
     pub fn favorite(&self) -> bool {
         self.raw["favorite"].as_bool().unwrap_or(false)
     }
+    /// True when the item asks for the master password before showing its secrets.
+    pub fn reprompt(&self) -> bool {
+        self.raw["reprompt"].as_u64() == Some(1)
+    }
     pub fn notes(&self) -> &str {
         s(&self.raw, &["notes"])
     }
@@ -449,9 +453,37 @@ pub fn details(item: &Item, totp: Option<Result<(String, u64), String>>, folder:
     rows
 }
 
+/// Hides what a "master password required" item protects until it is unlocked: hidden
+/// fields, the one-time code and the notes. Their values are emptied and shown as dots.
+pub fn lock_rows(rows: &mut [Detail]) {
+    for r in rows.iter_mut().filter(|r| r.secret || r.key == "totp" || r.key == "notes") {
+        r.secret = true;
+        r.value.zeroize();
+        if let Some(c) = &mut r.copy {
+            c.zeroize();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_rows_hides_secrets_totp_and_notes() {
+        let mut item = login();
+        item.raw["login"]["totp"] = json!("JBSWY3DPEHPK3PXP");
+        item.raw["reprompt"] = json!(1);
+        assert!(item.reprompt());
+        let mut rows = details(&item, Some(Ok(("123456".into(), 20))), "");
+        lock_rows(&mut rows);
+        for key in ["password", "totp", "notes"] {
+            let r = rows.iter().find(|r| r.key == key).unwrap();
+            assert!(r.secret && r.value.is_empty() && r.copy.as_deref() != Some("pw") && r.copy.as_deref() != Some("123456"), "{key}");
+        }
+        let user = rows.iter().find(|r| r.key == "username").unwrap();
+        assert_eq!(user.value, "ann@example.com");
+    }
 
     fn login() -> Item {
         Item {

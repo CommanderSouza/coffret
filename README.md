@@ -35,6 +35,8 @@ In a form: Tab or the arrows move, Ctrl+S saves, Esc cancels (it asks if you cha
 
 The mouse works everywhere: a click selects a row or presses a button (including the key bar at the bottom and the copy and reveal buttons beside each field), and the wheel scrolls the panel under the pointer. While a window is open (a form, a question, the help), only that window takes clicks. Moving the pointer does not count as activity for the idle lock; clicks, the wheel and keys do.
 
+Items set to "Ask for master password" show a ⚿ in the list. Their password, one-time code, card number and code, hidden fields and notes stay hidden, and copying, revealing or editing them asks for the master password first, like the Bitwarden apps. Coffret checks it by unlocking `bw` with it (the new session key is discarded) and wipes it at once. A right password opens that item until you select another one; the vault stays as it was.
+
 Coffret runs one sync or change at a time and says what it is waiting for. Attachments are listed with their size; open them in the Bitwarden apps. Dates and times are shown in UTC, as the vault keeps them. When the vault locks, Coffret forgets any sync or save still running and overwrites the decrypted items it held.
 
 In kitty, a login shows its website's icon above the details, taken from your server's icon service like the Bitwarden apps do (Vaultwarden's `/icons`, or `icons.bitwarden.net` for Bitwarden's cloud). Icons stay in memory and are dropped when the vault locks; items without an icon look as before.
@@ -61,11 +63,11 @@ COFFRET_BW=tests/fake-bw cargo run   # try it on fake demo data, master password
 ## Arch package
 
 ```sh
-tar -czf packaging/arch/coffret-0.4.0.tar.gz \
-  --transform='s,^,coffret-0.4.0/,' --exclude=target \
+tar -czf packaging/arch/coffret-0.5.0.tar.gz \
+  --transform='s,^,coffret-0.5.0/,' --exclude=target \
   Cargo.toml Cargo.lock src assets LICENSE README.md
 PKGDEST="$PWD/dist" makepkg -D packaging/arch -Cf
-sudo pacman -U dist/coffret-0.4.0-1-x86_64.pkg.tar.zst
+sudo pacman -U dist/coffret-0.5.0-1-x86_64.pkg.tar.zst
 ```
 
 ## License

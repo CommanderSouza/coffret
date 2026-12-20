@@ -250,3 +250,68 @@ fn pointer_moves_do_not_count_as_activity() {
     app.on_mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: 3, row: 3, modifiers: KeyModifiers::NONE });
     assert!(app.last_activity > old);
 }
+
+fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() {
+        key(app, KeyCode::Char(c));
+    }
+}
+
+#[test]
+fn a_protected_item_asks_for_the_master_password() {
+    let (mut app, mut term) = unlocked();
+    let mail = app.view().iter().position(|i| i.name() == "Example Mail").unwrap();
+    assert!(app.view()[mail].reprompt());
+    app.list_sel = mail;
+    // Its secrets are hidden until the password is given; the other fields stay visible.
+    let rows = app.detail_rows();
+    let pw = rows.iter().find(|r| r.key == "password").unwrap();
+    assert!(pw.value.is_empty() && pw.secret);
+    assert_eq!(rows.iter().find(|r| r.key == "username").unwrap().value, "someone@example.com");
+    term.draw(|f| ui::draw(f, &mut app)).unwrap();
+
+    // Copying asks first; a wrong password keeps the item locked.
+    key(&mut app, KeyCode::Char('p'));
+    assert!(matches!(app.overlay, Some(Overlay::Reprompt(_))));
+    type_text(&mut app, "wrong");
+    key(&mut app, KeyCode::Enter);
+    pump(&mut app, &mut term, |a| a.busy.is_none());
+    match &app.overlay {
+        Some(Overlay::Reprompt(r)) => assert!(r.error.is_some() && r.input.is_empty()),
+        _ => panic!("the window must stay open"),
+    }
+    assert!(app.is_locked(&app.selected().unwrap()));
+
+    // Escape gives up, and nothing was revealed.
+    key(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none());
+    key(&mut app, KeyCode::Char('r'));
+    key(&mut app, KeyCode::Esc);
+    assert!(!app.is_revealed(app.selected().unwrap().id(), "password"));
+
+    // The right password reveals the field that was asked for, and unlocks this item only.
+    key(&mut app, KeyCode::Char('r'));
+    type_text(&mut app, "demo");
+    key(&mut app, KeyCode::Enter);
+    pump(&mut app, &mut term, |a| a.overlay.is_none());
+    let item = app.selected().unwrap();
+    assert!(!app.is_locked(&item));
+    assert!(app.is_revealed(item.id(), "password"));
+    let rows = app.detail_rows();
+    assert_eq!(rows.iter().find(|r| r.key == "password").unwrap().value, "mail-secret-2");
+    key(&mut app, KeyCode::Char('e'));
+    assert!(matches!(app.overlay, Some(Overlay::Form(_))));
+    key(&mut app, KeyCode::Esc);
+
+    // Selecting another item and coming back locks it again.
+    app.focus = Focus::List;
+    key(&mut app, KeyCode::Up);
+    assert_ne!(app.selected().unwrap().name(), "Example Mail");
+    key(&mut app, KeyCode::Down);
+    assert_eq!(app.selected().unwrap().name(), "Example Mail");
+    assert!(app.is_locked(&app.selected().unwrap()));
+
+    // Editing is protected too.
+    key(&mut app, KeyCode::Char('e'));
+    assert!(matches!(app.overlay, Some(Overlay::Reprompt(_))));
+}

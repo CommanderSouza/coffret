@@ -214,6 +214,10 @@ fn overlay_keys(app: &App) -> Option<KeyItems> {
             ("Enter", "ok", KeyCode::Enter, none),
             ("Esc", "cancel", KeyCode::Esc, none),
         ],
+        Overlay::Reprompt(_) => vec![
+            ("Enter", "unlock", KeyCode::Enter, none),
+            ("Esc", "cancel", KeyCode::Esc, none),
+        ],
         Overlay::Gen(_) => vec![
             ("↑↓", "option", KeyCode::Down, none),
             ("←→", "change", KeyCode::Right, none),
@@ -283,6 +287,21 @@ fn draw_overlay(f: &mut Frame, app: &mut App, area: Rect) {
                 Paragraph::new(format!("{}▏", p.input.text)).block(block(&p.title, true)),
                 r,
             );
+        }
+        Overlay::Reprompt(r) => {
+            let masked = "•".repeat(r.input.len());
+            let cursor = if app.busy.is_some() { "" } else { "▏" };
+            let mut lines = vec![
+                Line::from("This item asks for the master password"),
+                Line::raw(""),
+                Line::from(vec![Span::styled("Master password ", muted()), Span::raw(format!("{masked}{cursor}"))]),
+            ];
+            if let Some(e) = &r.error {
+                lines.push(Line::from(Span::styled(format!("✗ {e}"), Style::default().fg(Color::Red))));
+            }
+            let rect = centered(area, 56.min(area.width), lines.len() as u16 + 2);
+            f.render_widget(Clear, rect);
+            f.render_widget(Paragraph::new(lines).block(block("⚿ Protected item", true)), rect);
         }
         Overlay::Gen(g) => draw_gen(f, area, g),
         Overlay::Help => draw_help(f, area, app.idle_timeout.as_secs()),
@@ -406,13 +425,14 @@ fn draw_help(f: &mut Frame, area: Rect, idle_secs: u64) {
         60..=119 => "after 1 idle minute the session key is dropped".to_string(),
         s => format!("after {} idle minutes the session key is dropped", s / 60),
     };
-    let rows: [(&str, &str); 26] = [
+    let rows: [(&str, &str); 27] = [
         ("↑↓ PgUp PgDn", "move in the focused panel"),
         ("Tab / ← →", "switch panel (sidebar, list, details)"),
         ("Enter", "go deeper; in details, copy the field"),
         ("/", "filter by name, user, URL or notes (Esc clears)"),
         ("u p t l", "copy username, password, one-time code, first URL"),
         ("r", "reveal or hide a hidden field"),
+        ("⚿", "items marked ⚿ ask for the master password before showing secrets"),
         ("a", "add an item (login, note, card, identity, SSH key)"),
         ("e", "edit the selected item"),
         ("d", "delete (moves to the trash, asks first)"),
@@ -645,14 +665,15 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
     for (n, it) in view.iter().enumerate().skip(off).take(rows) {
         let r = Rect::new(body.x, body.y + ((n - off) * 2) as u16, body.width, 2);
         let sel = n == sel_i;
-        let name = pad(&clip_to(it.name(), w.saturating_sub(5)), w.saturating_sub(5));
+        let name = pad(&clip_to(it.name(), w.saturating_sub(6)), w.saturating_sub(6));
         let fav = if it.favorite() { "♥" } else { " " };
+        let lock = if it.reprompt() { "⚿" } else { " " };
         let l2 = pad(&clip_to(&format!("   {}", it.summary()), w), w);
         let marker = if sel { "▌" } else { " " };
         let glyph = model::type_glyph(it.kind());
         let lines = if sel && focused {
             vec![
-                Line::from(format!("{marker}{glyph} {name} {fav}")).style(selected().add_modifier(Modifier::BOLD)),
+                Line::from(format!("{marker}{glyph} {name} {fav}{lock}")).style(selected().add_modifier(Modifier::BOLD)),
                 Line::from(l2).style(selected()),
             ]
         } else {
@@ -664,6 +685,7 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
                     Span::styled(name, if sel { accent() } else { Style::default().add_modifier(Modifier::BOLD) }),
                     Span::raw(" "),
                     Span::styled(fav, fg(Color::Red)),
+                    Span::styled(lock, fg(Color::Yellow)),
                 ]),
                 Line::styled(l2, muted()),
             ]
