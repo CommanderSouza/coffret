@@ -35,7 +35,7 @@ In a form: Tab or the arrows move, Ctrl+S saves, Esc cancels (it asks if you cha
 
 The mouse works everywhere: a click selects a row or presses a button (including the key bar at the bottom and the copy and reveal buttons beside each field), and the wheel scrolls the panel under the pointer. While a window is open (a form, a question, the help), only that window takes clicks. Moving the pointer does not count as activity for the idle lock; clicks, the wheel and keys do.
 
-Items set to "Ask for master password" show a ⚿ in the list. Their password, one-time code, card number and code, hidden fields and notes stay hidden, and copying, revealing or editing them asks for the master password first, like the Bitwarden apps. Coffret checks it by unlocking `bw` with it (the new session key is discarded) and wipes it at once. A right password opens that item until you select another one; the vault stays as it was.
+Items set to "Ask for master password" show a ⚿ in the list. Their password, one-time code, card number and code, hidden fields and notes stay hidden, and copying, revealing or editing them asks for the master password first, like the Bitwarden apps. Coffret checks it by unlocking `bw` with it (the new session key replaces the old one, as bw requires) and wipes it at once. A right password opens that item until you select another one; the vault stays as it was.
 
 Coffret runs one sync or change at a time and says what it is waiting for. Attachments are listed with their size; open them in the Bitwarden apps. Dates and times are shown in UTC, as the vault keeps them. When the vault locks, Coffret forgets any sync or save still running and overwrites the decrypted items it held.
 

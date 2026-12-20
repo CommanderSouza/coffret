@@ -299,6 +299,11 @@ fn a_protected_item_asks_for_the_master_password() {
     assert!(app.is_revealed(item.id(), "password"));
     let rows = app.detail_rows();
     assert_eq!(rows.iter().find(|r| r.key == "password").unwrap().value, "mail-secret-2");
+    // The check made a new session key (the fake bw drops the old one); later calls must still work.
+    key(&mut app, KeyCode::Char('s'));
+    pump(&mut app, &mut term, |a| a.busy.is_none());
+    assert_eq!(notice(&app), "Synced");
+    assert!(matches!(app.screen, Screen::Main));
     key(&mut app, KeyCode::Char('e'));
     assert!(matches!(app.overlay, Some(Overlay::Form(_))));
     key(&mut app, KeyCode::Esc);

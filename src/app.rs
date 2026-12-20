@@ -588,7 +588,8 @@ impl App {
                 }
                 pw.zeroize();
             }
-            (Tag::Verify, Ok(_)) => {
+            (Tag::Verify, Ok(key)) => {
+                self.session = Some(Zeroizing::new(key));
                 if let Some(Overlay::Reprompt(r)) = self.overlay.take() {
                     self.granted = Some(r.item_id.clone());
                     match r.then {
@@ -823,13 +824,8 @@ impl App {
                     if !r.input.is_empty() && !self.must_wait() {
                         let pw = Zeroizing::new(r.input.text.clone());
                         r.error = None;
-                        self.spawn(Tag::Verify, "Checking password", move |bw| {
-                            // The new session key is not needed: only whether bw accepts the password.
-                            bw.unlock(&pw).map(|mut key| {
-                                key.zeroize();
-                                String::new()
-                            })
-                        });
+                        // bw makes a new session key and the old one may stop working: the result replaces it.
+                        self.spawn(Tag::Verify, "Checking password", move |bw| bw.unlock(&pw));
                     }
                     self.overlay = Some(Overlay::Reprompt(r));
                 }
