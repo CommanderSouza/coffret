@@ -39,7 +39,7 @@ Items set to "Ask for master password" show a ⚿ in the list. Their password, o
 
 Coffret runs one sync or change at a time and says what it is waiting for. Attachments are listed with their size; open them in the Bitwarden apps. Dates and times are shown in UTC, as the vault keeps them. When the vault locks, Coffret forgets any sync or save still running and overwrites the decrypted items it held.
 
-In kitty, a login shows its website's icon above the details, taken from your server's icon service like the Bitwarden apps do (Vaultwarden's `/icons`, or `icons.bitwarden.net` for Bitwarden's cloud). Icons stay in memory and are dropped when the vault locks; items without an icon look as before.
+In kitty, a login shows its website's icon above the details, taken from your server's icon service like the Bitwarden apps do (Vaultwarden's `/icons`, or `icons.bitwarden.net` for Bitwarden's cloud). Icons are kept in `~/.cache/coffret/icons` so they need not be fetched at every start, sealed with a key made from your master password (Argon2id, XChaCha20-Poly1305) and named by a keyed hash of the site, so a locked vault shows nothing; they are renewed after 30 days. Items without an icon look as before.
 
 Copying uses `wl-copy --sensitive`. After 30 seconds the clipboard is cleared, but only if it still holds the value Coffret copied.
 
@@ -81,6 +81,7 @@ Thanks to these open source projects:
 - [ratatui](https://github.com/ratatui/ratatui) (MIT): the terminal UI library.
 - [crossterm](https://github.com/crossterm-rs/crossterm) (MIT): terminal input and output.
 - [image](https://github.com/image-rs/image) (Apache-2.0 or MIT): decodes the website icons.
+- [RustCrypto](https://github.com/RustCrypto) `argon2` and `chacha20poly1305` (Apache-2.0 or MIT): seal the kept icons.
 - [kitty](https://github.com/kovidgoyal/kitty) (GPL-3.0): its graphics protocol draws the icons.
 - [ssh-key](https://github.com/RustCrypto/SSH) (Apache-2.0 or MIT): makes the SSH keys, in memory.
 - [RustCrypto hashes and MACs](https://github.com/RustCrypto) (`hmac`, `sha1`, `sha2`; Apache-2.0 or MIT): the one-time codes.

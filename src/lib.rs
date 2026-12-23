@@ -5,6 +5,7 @@ pub mod bw;
 pub mod clip;
 pub mod favicon;
 pub mod form;
+pub mod iconcache;
 pub mod input;
 pub mod model;
 pub mod sshgen;

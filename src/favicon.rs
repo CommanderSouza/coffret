@@ -1,8 +1,8 @@
 //! Website icons for login items, drawn with the kitty graphics protocol.
 //!
 //! Icons come from the vault server's icon service, as in the Bitwarden apps: Vaultwarden at
-//! `<server>/icons/<host>/icon.png`, Bitwarden's cloud at `icons.bitwarden.net`. They are kept in
-//! memory only and dropped when the vault locks, so no list of sites lands on disk.
+//! `<server>/icons/<host>/icon.png`, Bitwarden's cloud at `icons.bitwarden.net`. Decoded ones are kept
+//! in memory and dropped when the vault locks; the files are kept sealed on disk by [`crate::iconcache`].
 
 use base64::Engine;
 use std::io::{Read, Write};
@@ -78,9 +78,28 @@ fn download(url: &str) -> Option<Vec<u8>> {
     (ok && !out.is_empty()).then_some(out)
 }
 
-/// Fetch and decode the icon for `host`. None when the site has no icon: Vaultwarden then answers
-/// with a generic fallback image, recognised by comparing with its answer for an invalid host.
-pub fn fetch(server: &str, host: &str) -> Option<Rgba> {
+/// The icon for `host`: from the disk cache while fresh, else fetched (and kept), else the stale
+/// one when the server is not reached.
+pub fn load(server: &str, host: &str, cache: Option<&crate::iconcache::Key>) -> Option<Rgba> {
+    let kept = cache.and_then(|c| c.read(host));
+    if let Some((icon, true)) = &kept {
+        return icon.as_deref().and_then(decode);
+    }
+    match fetch(server, host) {
+        Some(got) => {
+            if let Some(c) = cache {
+                c.write(host, got.as_deref());
+            }
+            got.as_deref().and_then(decode)
+        }
+        None => kept.and_then(|(icon, _)| icon).as_deref().and_then(decode),
+    }
+}
+
+/// Fetch the icon file for `host`: None when the server is not reached, Some(None) when the site
+/// has no icon. Vaultwarden then answers with a generic fallback image, recognised by comparing
+/// with its answer for an invalid host.
+fn fetch(server: &str, host: &str) -> Option<Option<Vec<u8>>> {
     // The fallback is asked for again until it arrives once: a failed first try (offline at
     // start) would otherwise show the generic image as every site's icon for the whole session.
     static FALLBACK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -90,10 +109,9 @@ pub fn fetch(server: &str, host: &str) -> Option<Rgba> {
         *fb = download(&icon_url(server, "invalid.invalid"));
     }
     if fb.as_ref() == Some(&bytes) {
-        return None;
+        return Some(None);
     }
-    drop(fb);
-    decode(&bytes)
+    Some(Some(bytes))
 }
 
 /// Icons come from websites through the icon service: a tiny file can claim a huge size, so

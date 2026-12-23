@@ -2,6 +2,7 @@
 
 use crate::bw::{Bw, GenOpts};
 use crate::favicon;
+use crate::iconcache;
 use crate::form::{Form, FormAction, Kind};
 use crate::input::Input;
 use crate::model::{self, Folder, Item};
@@ -10,6 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKi
 use ratatui::layout::Rect;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
@@ -223,6 +225,14 @@ pub struct App {
     icons: HashMap<String, Icon>,
     icon_tx: Sender<(String, Option<favicon::Rgba>)>,
     icon_rx: Receiver<(String, Option<favicon::Rgba>)>,
+    /// The key of the icons kept on disk, while the vault is open; made at unlock from the master
+    /// password, tagged with the unlock it came from.
+    icon_key: Option<Arc<iconcache::Key>>,
+    key_tx: Sender<(u64, iconcache::Key)>,
+    key_rx: Receiver<(u64, iconcache::Key)>,
+    /// A key that came before its unlock finished.
+    waiting_key: Option<(u64, iconcache::Key)>,
+    unlocks: u64,
     next_icon_id: u32,
     /// Escape codes for the terminal, written by `main` before the next draw.
     gfx: String,
@@ -272,6 +282,7 @@ impl App {
     pub fn new(bw: Bw) -> App {
         let (tx, rx) = channel();
         let (icon_tx, icon_rx) = channel();
+        let (key_tx, key_rx) = channel();
         let mut app = App {
             bw,
             tx,
@@ -315,6 +326,11 @@ impl App {
             icons: HashMap::new(),
             icon_tx,
             icon_rx,
+            icon_key: None,
+            key_tx,
+            key_rx,
+            waiting_key: None,
+            unlocks: 0,
             next_icon_id: 1,
             gfx: String::new(),
         };
@@ -402,6 +418,17 @@ impl App {
         }
         let pw = Zeroizing::new(self.password.text.clone());
         self.lock_error = None;
+        // The key of the kept icons, made beside the unlock: Argon2 takes a moment
+        self.unlocks += 1;
+        if let Some(dir) = iconcache::default_dir() {
+            let (pw, tx, n) = (pw.clone(), self.key_tx.clone(), self.unlocks);
+            std::thread::spawn(move || {
+                if let Some(key) = iconcache::Key::derive(&dir, &pw) {
+                    key.prune();
+                    let _ = tx.send((n, key));
+                }
+            });
+        }
         self.spawn(Tag::Unlock, "Unlocking", move |bw| {
             let key = bw.unlock(&pw)?;
             // Load right away so the vault shows up as soon as possible.
@@ -417,6 +444,9 @@ impl App {
         self.jobs.clear();
         self.busy = None;
         self.session = None;
+        self.icon_key = None;
+        self.waiting_key = None;
+        self.unlocks += 1;
         self.items.clear();
         self.trash.clear();
         for f in self.folders.iter_mut() {
@@ -445,9 +475,9 @@ impl App {
             Some(_) => None,
             None => {
                 self.icons.insert(host.clone(), Icon::Loading);
-                let (server, tx) = (self.server.clone(), self.icon_tx.clone());
+                let (server, tx, key) = (self.server.clone(), self.icon_tx.clone(), self.icon_key.clone());
                 std::thread::spawn(move || {
-                    let img = favicon::fetch(&server, &host);
+                    let img = favicon::load(&server, &host, key.as_deref());
                     let _ = tx.send((host, img));
                 });
                 None
@@ -530,6 +560,11 @@ impl App {
             (Tag::Unlock, Ok(mut out)) => {
                 let mut v = model::parse_secret(&mut out);
                 self.session = v["session"].as_str().map(|s| Zeroizing::new(s.to_string()));
+                if let Some((n, key)) = self.waiting_key.take()
+                    && n == self.unlocks
+                {
+                    self.icon_key = Some(Arc::new(key));
+                }
                 self.apply_data(&mut v["data"]);
                 model::wipe(&mut v);
                 self.password = Input::default();
@@ -617,6 +652,16 @@ impl App {
 
     pub fn on_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
+        while let Ok((n, key)) = self.key_rx.try_recv() {
+            // Only from the unlock that opened the vault: a wrong password's key is dropped
+            if n == self.unlocks {
+                if self.session.is_some() {
+                    self.icon_key = Some(Arc::new(key));
+                } else {
+                    self.waiting_key = Some((n, key));
+                }
+            }
+        }
         while let Ok((host, img)) = self.icon_rx.try_recv() {
             self.on_icon(host, img);
         }
